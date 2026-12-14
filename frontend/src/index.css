@@ -1,0 +1,77 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+
+:root {
+  --bg-primary: #FFFFFF;
+  --border-subtle: #E5E7EB;
+  --gradient-start: #FB7336;
+  --gradient-end: #FCC241;
+  --font-heading: Arial, Helvetica, sans-serif;
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    background-color: #FFFFFF;
+    color: #111827;
+    font-family: var(--font-body);
+    min-height: 100vh;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-heading);
+  }
+
+  input,
+  select,
+  textarea,
+  button {
+    font-family: var(--font-body);
+  }
+}
+
+.font-heading {
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+.font-body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.brand-gradient {
+  background: linear-gradient(90deg, #FB7336 0%, #FCC241 100%);
+}
+
+.brand-gradient-hover:hover {
+  background: linear-gradient(90deg, #ea6427 0%, #efb431 100%);
+}
+
+.brand-gradient-text {
+  background: linear-gradient(90deg, #FB7336 0%, #FCC241 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* Subtle custom scrollbars matching white SaaS aesthetic */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #FFFFFF;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #E5E7EB;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #D1D5DB;
+}
