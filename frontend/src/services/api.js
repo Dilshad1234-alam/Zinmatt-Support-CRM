@@ -1,13 +1,16 @@
 import axios from 'axios';
 
-const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api';
+const envApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
+const API_BASE_URL = (
+  envApiBaseUrl || (import.meta.env.PROD ? '/api' : 'http://localhost:5000/api')
+).replace(/\/+$/, '');
 
 export const TOKEN_STORAGE_KEY = 'zinmatt_jwt_token';
 export const USER_STORAGE_KEY = 'zinmatt_user_profile';
 
-const BACKEND_UNREACHABLE_MSG =
-  'Unable to connect to backend server (http://localhost:5000). Please ensure the backend server is running.';
+const BACKEND_UNREACHABLE_MSG = import.meta.env.PROD
+  ? 'Unable to connect to the Zinmatt CRM API. Please try again in a moment.'
+  : `Unable to connect to backend server (${API_BASE_URL}). Please ensure the backend server is running.`;
 
 export const http = axios.create({
   baseURL: API_BASE_URL,

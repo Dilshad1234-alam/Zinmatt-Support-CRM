@@ -187,7 +187,7 @@ export default function TeamManagementView({
       creds.role === 'ADMIN' ? 'Admin / HOD' : 'Team Member (Executive)';
     const text = [
       'Zinmatt Support CRM — Account Login Credentials',
-      `Login URL: http://localhost:5173/login`,
+      `Login URL: ${window.location.origin}/login`,
       `Name: ${creds.name}`,
       `Role: ${roleLabel}`,
       `Department: ${creds.department}`,
@@ -234,7 +234,7 @@ export default function TeamManagementView({
 
   const handleCopyResetPassword = async () => {
     if (!drawerMember || !resetNotice) return;
-    const text = `Zinmatt Support CRM — Updated Password\nEmail: ${drawerMember.email}\nNew Password: ${resetNotice}\nLogin: http://localhost:5173/login`;
+    const text = `Zinmatt Support CRM — Updated Password\nEmail: ${drawerMember.email}\nNew Password: ${resetNotice}\nLogin: ${window.location.origin}/login`;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedReset(true);
