@@ -40,14 +40,20 @@ function generateTempPassword() {
 export default function TeamManagementView({
   users = [],
   admins = [],
+  activeSubTab = 'team',
   currentAdminId,
   onCreateMember,
   onUpdateUser,
   onResetPassword,
   onManageTicket,
+  onOpenMemberPortal,
 }) {
+  const isHodTab = activeSubTab === 'hod';
   const [search, setSearch] = useState('');
+  const [adminSearch, setAdminSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [snapshotScope, setSnapshotScope] = useState('today');
 
   // Create Account Modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -88,7 +94,10 @@ export default function TeamManagementView({
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return teamMembers.filter((u) => {
+      const isMemberActive = u.isActive !== false;
       if (deptFilter !== 'ALL' && u.department !== deptFilter) return false;
+      if (statusFilter === 'ACTIVE' && !isMemberActive) return false;
+      if (statusFilter === 'INACTIVE' && isMemberActive) return false;
       if (q) {
         const hay = [u.name, u.email, u.department, u.role]
           .join(' ')
@@ -97,7 +106,7 @@ export default function TeamManagementView({
       }
       return true;
     });
-  }, [teamMembers, search, deptFilter]);
+  }, [teamMembers, search, deptFilter, statusFilter]);
 
   const openMemberWorkDrawer = async (member) => {
     setDrawerMember(member);
@@ -127,12 +136,12 @@ export default function TeamManagementView({
     }
   };
 
-  const handleOpenCreateModal = () => {
+  const handleOpenCreateModal = (defaultRole = 'EXECUTIVE') => {
     setCreateForm({
       name: '',
       email: '',
       password: '',
-      role: 'EXECUTIVE',
+      role: defaultRole === 'ADMIN' ? 'ADMIN' : 'EXECUTIVE',
       department: DEPARTMENTS[0],
     });
     setShowCreatePass(false);
@@ -244,15 +253,61 @@ export default function TeamManagementView({
     }
   };
 
-  const activeCount = teamMembers.filter((u) => u.isActive).length;
-  const totalSolvedAll = teamMembers.reduce(
-    (sum, u) => sum + (u.solvedCount ?? u.resolvedTotal ?? 0),
+  const activeCount = teamMembers.filter((u) => u.isActive !== false).length;
+  const inactiveCount = Math.max(0, teamMembers.length - activeCount);
+  const isToday = snapshotScope === 'today';
+
+  const getMemberSnapshot = (u) => {
+    const logged = isToday
+      ? u.loggedTodayCount ?? 0
+      : u.loggedCount ?? u.assignedCount ?? u.totalAssigned ?? 0;
+    const solved = isToday
+      ? u.solvedTodayCount ?? u.solvedToday ?? 0
+      : u.solvedCount ?? u.resolvedTotal ?? 0;
+    const pending = isToday
+      ? u.pendingTodayCount ?? 0
+      : u.pendingCount ?? u.pendingDoubts ?? 0;
+    const responseRate = isToday
+      ? u.responseRateToday ?? 0
+      : u.responseRate ?? 0;
+    return { logged, solved, pending, responseRate };
+  };
+
+  const totalLoggedScope = teamMembers.reduce(
+    (sum, u) => sum + getMemberSnapshot(u).logged,
     0
   );
-  const totalPendingAll = teamMembers.reduce(
-    (sum, u) => sum + (u.pendingCount ?? u.pendingDoubts ?? 0),
+  const totalSolvedScope = teamMembers.reduce(
+    (sum, u) => sum + getMemberSnapshot(u).solved,
     0
   );
+  const totalPendingScope = teamMembers.reduce(
+    (sum, u) => sum + getMemberSnapshot(u).pending,
+    0
+  );
+  const membersWithActivity = teamMembers.filter(
+    (u) => getMemberSnapshot(u).logged > 0
+  );
+  const avgResponseRate =
+    membersWithActivity.length > 0
+      ? Math.round(
+          membersWithActivity.reduce(
+            (sum, u) => sum + getMemberSnapshot(u).responseRate,
+            0
+          ) / membersWithActivity.length
+        )
+      : 0;
+
+  const filteredAdmins = useMemo(() => {
+    const q = adminSearch.trim().toLowerCase();
+    if (!q) return admins;
+    return admins.filter((a) =>
+      [a.name, a.email, a.department].join(' ').toLowerCase().includes(q)
+    );
+  }, [admins, adminSearch]);
+
+  const activeAdminCount = admins.filter((a) => a.isActive !== false).length;
+  const inactiveAdminCount = Math.max(0, admins.length - activeAdminCount);
 
   return (
     <div className="space-y-5">
@@ -260,344 +315,481 @@ export default function TeamManagementView({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center flex-wrap gap-2.5">
           <h2 className="font-heading text-xl font-bold text-[#111827]">
-            Team
+            {isHodTab ? 'Admin / HOD Accounts' : 'Team'}
           </h2>
-          <span className="rounded-full border border-[#E5E7EB] bg-gray-50 px-2.5 py-0.5 text-[11px] font-semibold text-gray-700 tabular-nums">
-            {teamMembers.length} Member{teamMembers.length !== 1 ? 's' : ''}
-          </span>
-          <span className="rounded-full bg-[#ECFDF3] px-2.5 py-0.5 text-[11px] font-semibold text-[#15803D]">
-            {activeCount} Active
-          </span>
+          {isHodTab ? (
+            <>
+              <span className="rounded-full border border-[#E5E7EB] bg-gray-50 px-2.5 py-0.5 text-[11px] font-semibold text-gray-700 tabular-nums">
+                {admins.length} Admin{admins.length !== 1 ? 's' : ''}
+              </span>
+              <span className="rounded-full bg-[#ECFDF3] border border-[#BBF7D0] px-2.5 py-0.5 text-[11px] font-semibold text-[#15803D] tabular-nums">
+                {activeAdminCount} Active
+              </span>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                  inactiveAdminCount > 0
+                    ? 'border-[#FCD9BD] bg-[#FEF3EB] text-[#B45309]'
+                    : 'border-[#E5E7EB] bg-slate-100 text-slate-600'
+                }`}
+              >
+                {inactiveAdminCount} Inactive
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="rounded-full border border-[#E5E7EB] bg-gray-50 px-2.5 py-0.5 text-[11px] font-semibold text-gray-700 tabular-nums">
+                {teamMembers.length} Member{teamMembers.length !== 1 ? 's' : ''}
+              </span>
+              <span className="rounded-full bg-[#ECFDF3] border border-[#BBF7D0] px-2.5 py-0.5 text-[11px] font-semibold text-[#15803D] tabular-nums">
+                {activeCount} Active
+              </span>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                  inactiveCount > 0
+                    ? 'border-[#FCD9BD] bg-[#FEF3EB] text-[#B45309]'
+                    : 'border-[#E5E7EB] bg-slate-100 text-slate-600'
+                }`}
+              >
+                {inactiveCount} Inactive
+              </span>
+            </>
+          )}
         </div>
 
         <button
           type="button"
-          onClick={handleOpenCreateModal}
+          onClick={() =>
+            handleOpenCreateModal(isHodTab ? 'ADMIN' : 'EXECUTIVE')
+          }
           className="brand-gradient brand-gradient-hover inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition-all cursor-pointer w-fit"
         >
           <UserPlus className="w-4 h-4" />
-          <span>+ Create Team Member</span>
+          <span>
+            {isHodTab ? '+ Create Admin / HOD' : '+ Create Team Member'}
+          </span>
         </button>
       </div>
 
-      {/* Team Summary KPI Strip */}
-      <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
-          <div className="text-xs font-medium text-gray-500">
-            Provisioned Accounts
-          </div>
-          <div className="font-heading text-2xl font-bold text-[#111827] mt-1.5 tabular-nums">
-            {teamMembers.length}
-          </div>
-          <div className="text-[11px] text-gray-500 mt-1">
-            Created &amp; managed by Admin / HOD
-          </div>
-        </div>
+      {!isHodTab ? (
+        <>
+          {/* Team Summary KPI Strip */}
+          <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
+              <div className="text-xs font-medium text-gray-500">
+                Provisioned Accounts
+              </div>
+              <div className="font-heading text-2xl font-bold text-[#111827] mt-1.5 tabular-nums">
+                {teamMembers.length}
+              </div>
+              <div className="text-[11px] text-gray-500 mt-1 flex items-center gap-1.5 flex-wrap">
+                <span className="font-semibold text-[#15803D] tabular-nums">
+                  {activeCount} Active
+                </span>
+                <span className="text-gray-300">&middot;</span>
+                <span
+                  className={`font-semibold tabular-nums ${
+                    inactiveCount > 0 ? 'text-[#B45309]' : 'text-slate-500'
+                  }`}
+                >
+                  {inactiveCount} Inactive
+                </span>
+                <span>across {DEPARTMENTS.length} departments</span>
+              </div>
+            </div>
 
-        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
-          <div className="text-xs font-medium text-gray-500">
-            Total Doubts Solved by Team
-          </div>
-          <div className="font-heading text-2xl font-bold text-emerald-700 mt-1.5 tabular-nums">
-            {totalSolvedAll}
-          </div>
-          <div className="text-[11px] text-emerald-600 font-medium mt-1">
-            Click any member to inspect exact work history
-          </div>
-        </div>
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
+              <div className="text-xs font-medium text-gray-500">
+                {isToday ? 'Solved Today' : 'Total Solved by Team'}
+              </div>
+              <div className="font-heading text-2xl font-bold text-emerald-700 mt-1.5 tabular-nums">
+                {totalSolvedScope}
+                <span className="ml-2 text-xs font-medium text-gray-500">
+                  / {totalLoggedScope} logged
+                </span>
+              </div>
+              <div className="text-[11px] text-emerald-600 font-medium mt-1">
+                Response Rate (Yes): {avgResponseRate}%
+              </div>
+            </div>
 
-        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
-          <div className="text-xs font-medium text-gray-500">
-            Team Pending Queue
-          </div>
-          <div className="font-heading text-2xl font-bold text-[#C2410C] mt-1.5 tabular-nums">
-            {totalPendingAll}
-          </div>
-          <div className="text-[11px] text-gray-500 mt-1">
-            Across {DEPARTMENTS.length} active departments
-          </div>
-        </div>
-      </section>
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
+              <div className="text-xs font-medium text-gray-500">
+                {isToday ? 'Pending Today' : 'Team Pending Queue'}
+              </div>
+              <div className="font-heading text-2xl font-bold text-[#C2410C] mt-1.5 tabular-nums">
+                {totalPendingScope}
+              </div>
+              <div className="text-[11px] text-gray-500 mt-1">
+                Click any member to inspect exact work history
+              </div>
+            </div>
+          </section>
 
-      {/* Team Members Table Card */}
-      <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-[#E5E7EB] flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="font-heading text-[15px] font-bold text-[#111827]">
-              Team Directory &amp; Work Overview
-            </h3>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Click any team member or <strong>View Work</strong> to see their completed doubts, replies, and account controls.
-            </p>
-          </div>
+          {/* Team Members Table Card */}
+          <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-[#E5E7EB] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-heading text-[15px] font-bold text-[#111827]">
+                  Daily Team Snapshot
+                </h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Review each member&apos;s logged, solved, pending counts, and Yes response rate at a glance.
+                </p>
+              </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSnapshotScope('today')}
+                    className={`rounded-lg px-3 py-1 text-xs font-semibold transition-all cursor-pointer ${
+                      isToday
+                        ? 'brand-gradient text-white shadow-xs'
+                        : 'text-gray-600 hover:text-gray-900'
+                    }`}
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSnapshotScope('all')}
+                    className={`rounded-lg px-3 py-1 text-xs font-semibold transition-all cursor-pointer ${
+                      !isToday
+                        ? 'brand-gradient text-white shadow-xs'
+                        : 'text-gray-600 hover:text-gray-900'
+                    }`}
+                  >
+                    All Time
+                  </button>
+                </div>
+
+                <div className="relative w-full sm:w-56">
+                  <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search name or email..."
+                    className="w-full rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-3 py-1.5 text-xs text-gray-800 placeholder:text-gray-400 focus:border-[#FB7336] focus:outline-none"
+                  />
+                </div>
+
+                <div className="relative">
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    aria-label="Filter by member status"
+                    className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-8 py-1.5 text-xs font-medium text-gray-700 focus:border-[#FB7336] focus:outline-none cursor-pointer"
+                  >
+                    <option value="ALL">All Status</option>
+                    <option value="ACTIVE">Active</option>
+                    <option value="INACTIVE">Inactive</option>
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+
+                <div className="relative">
+                  <select
+                    value={deptFilter}
+                    onChange={(e) => setDeptFilter(e.target.value)}
+                    aria-label="Filter by department"
+                    className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-8 py-1.5 text-xs font-medium text-gray-700 focus:border-[#FB7336] focus:outline-none cursor-pointer"
+                  >
+                    <option value="ALL">Department: All</option>
+                    {DEPARTMENTS.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse min-w-[920px]">
+                <thead>
+                  <tr className="border-b border-[#E5E7EB] bg-gray-50/60">
+                    <th className="px-5 py-3.5 text-[13px] font-semibold text-slate-600 whitespace-nowrap">
+                      Team Member
+                    </th>
+                    <th className="px-4 py-3.5 text-[13px] font-semibold text-slate-600 whitespace-nowrap">
+                      Department
+                    </th>
+                    <th className="px-4 py-3.5 text-[13px] font-semibold text-slate-600 whitespace-nowrap">
+                      Status
+                    </th>
+                    <th className="px-4 py-3.5 text-center text-[13px] font-semibold text-slate-600 whitespace-nowrap">
+                      Logged
+                    </th>
+                    <th className="px-4 py-3.5 text-center text-[13px] font-semibold text-slate-600 whitespace-nowrap">
+                      Solved
+                    </th>
+                    <th className="px-4 py-3.5 text-center text-[13px] font-semibold text-slate-600 whitespace-nowrap">
+                      Pending
+                    </th>
+                    <th className="px-4 py-3.5 text-center text-[13px] font-semibold text-slate-600 whitespace-nowrap">
+                      Response Rate (Yes %)
+                    </th>
+                    <th className="px-5 py-3.5 text-[13px] font-semibold text-slate-600 text-right whitespace-nowrap">
+                      Actions
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5E7EB]">
+                  {filteredUsers.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={8}
+                        className="px-6 py-12 text-center text-[14px] text-gray-500"
+                      >
+                        No team members found. Click{' '}
+                        <button
+                          type="button"
+                          onClick={() => handleOpenCreateModal('EXECUTIVE')}
+                          className="font-semibold text-[#EA580C] hover:underline cursor-pointer"
+                        >
+                          + Create Team Member
+                        </button>{' '}
+                        to provision an executive account.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredUsers.map((member) => {
+                      const av = getAvatarColors(member.email || member.name);
+                      const { logged, solved, pending, responseRate } =
+                        getMemberSnapshot(member);
+
+                      return (
+                        <tr
+                          key={member._id}
+                          onClick={() => openMemberWorkDrawer(member)}
+                          className={`transition-colors cursor-pointer ${
+                            member.isActive
+                              ? 'bg-white hover:bg-gray-50/80'
+                              : 'bg-gray-50/60 opacity-75 hover:bg-gray-100/60'
+                          }`}
+                        >
+                          <td className="px-5 py-3.5 align-middle whitespace-nowrap">
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                style={{ backgroundColor: av.bg, color: av.text }}
+                                className="h-9 w-9 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
+                              >
+                                {getInitials(member.name)}
+                              </span>
+                              <div className="min-w-0 leading-tight">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[15px] font-semibold text-[#111827] truncate">
+                                    {member.name}
+                                  </span>
+                                  {member.role === 'ADMIN' && (
+                                    <span className="inline-flex items-center gap-0.5 rounded-full bg-[#FFF4EC] px-2 py-0.5 text-[11px] font-semibold text-[#C2410C]">
+                                      <ShieldCheck className="w-3 h-3" />
+                                      HOD
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[12px] text-gray-500 truncate mt-0.5">
+                                  {member.email}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="px-4 py-3.5 align-middle whitespace-nowrap">
+                            <span className="inline-flex items-center rounded-full bg-gray-100 px-3 py-1 text-[13px] font-semibold text-gray-700">
+                              {member.department}
+                            </span>
+                          </td>
+
+                          <td className="px-4 py-3.5 align-middle whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-semibold ${
+                                member.isActive
+                                  ? 'bg-[#ECFDF3] text-[#15803D]'
+                                  : 'bg-gray-100 text-gray-500'
+                              }`}
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  member.isActive
+                                    ? 'bg-emerald-500'
+                                    : 'bg-gray-400'
+                                }`}
+                              />
+                              {member.isActive ? 'Active' : 'Inactive'}
+                            </span>
+                          </td>
+
+                          <td className="px-4 py-3.5 align-middle text-center text-[15px] font-semibold text-[#111827] tabular-nums whitespace-nowrap">
+                            {logged}
+                          </td>
+
+                          <td className="px-4 py-3.5 align-middle text-center text-[15px] font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
+                            {solved}
+                          </td>
+
+                          <td className="px-4 py-3.5 align-middle text-center text-[15px] font-semibold text-amber-700 tabular-nums whitespace-nowrap">
+                            {pending}
+                          </td>
+
+                          <td className="px-4 py-3.5 align-middle text-center whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center rounded-full border px-3 py-1 text-[13px] font-semibold tabular-nums ${
+                                logged === 0
+                                  ? 'border-[#E5E7EB] bg-gray-50 text-gray-500'
+                                  : responseRate >= 80
+                                  ? 'border-[#BBF7D0] bg-[#ECFDF3] text-[#15803D]'
+                                  : 'border-[#FDBA8C] bg-[#FFF4EC] text-[#C2410C]'
+                              }`}
+                            >
+                              {responseRate}%
+                            </span>
+                          </td>
+
+                          <td className="px-5 py-3.5 align-middle text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-2">
+                              {onOpenMemberPortal && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenMemberPortal(member);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#FDBA8C] bg-[#FFF4EC] hover:bg-[#FEE8D6] px-3.5 py-2 text-[13px] font-semibold text-[#C2410C] whitespace-nowrap transition-colors cursor-pointer"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Open Portal</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openMemberWorkDrawer(member);
+                                }}
+                                className="rounded-lg bg-[#111827] hover:bg-[#1F2937] px-4 py-2 text-[13px] font-semibold text-white whitespace-nowrap transition-colors cursor-pointer"
+                              >
+                                View Work
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      ) : (
+        /* Admin / HOD Accounts Focused Section */
+        <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-[#E5E7EB] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#FB7336]" />
+                <h3 className="font-heading text-[15px] font-bold text-[#111827]">
+                  Admin / HOD Directory
+                </h3>
+              </div>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Full portal administrators with access across all 5 departments, reports, and team provisioning.
+              </p>
+            </div>
+
             <div className="relative w-full sm:w-60">
               <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search name or email..."
+                value={adminSearch}
+                onChange={(e) => setAdminSearch(e.target.value)}
+                placeholder="Search admin name or email..."
                 className="w-full rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-3 py-1.5 text-xs text-gray-800 placeholder:text-gray-400 focus:border-[#FB7336] focus:outline-none"
               />
             </div>
-
-            <div className="relative">
-              <select
-                value={deptFilter}
-                onChange={(e) => setDeptFilter(e.target.value)}
-                aria-label="Filter by department"
-                className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-8 py-1.5 text-xs font-medium text-gray-700 focus:border-[#FB7336] focus:outline-none cursor-pointer"
-              >
-                <option value="ALL">Department: All</option>
-                {DEPARTMENTS.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[960px]">
-            <thead>
-              <tr className="border-b border-[#E5E7EB] bg-gray-50/60">
-                <th className="px-5 py-3.5 text-[13px] font-semibold text-slate-600 whitespace-nowrap">
-                  Name
-                </th>
-                <th className="px-4 py-3.5 text-[13px] font-semibold text-slate-600 whitespace-nowrap">
-                  Email
-                </th>
-                <th className="px-4 py-3.5 text-[13px] font-semibold text-slate-600 whitespace-nowrap">
-                  Department
-                </th>
-                <th className="px-4 py-3.5 text-[13px] font-semibold text-slate-600 whitespace-nowrap">
-                  Status
-                </th>
-                <th className="px-4 py-3.5 text-[13px] font-semibold text-slate-600 whitespace-nowrap">
-                  Assigned
-                </th>
-                <th className="px-4 py-3.5 text-[13px] font-semibold text-slate-600 whitespace-nowrap">
-                  Solved
-                </th>
-                <th className="px-4 py-3.5 text-[13px] font-semibold text-slate-600 whitespace-nowrap">
-                  Pending
-                </th>
-                <th className="px-5 py-3.5 text-[13px] font-semibold text-slate-600 text-right whitespace-nowrap">
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E5E7EB]">
-              {filteredUsers.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={8}
-                    className="px-6 py-12 text-center text-[14px] text-gray-500"
-                  >
-                    No team members found. Click{' '}
-                    <button
-                      type="button"
-                      onClick={handleOpenCreateModal}
-                      className="font-semibold text-[#EA580C] hover:underline cursor-pointer"
-                    >
-                      + Create Team Member
-                    </button>{' '}
-                    to provision an executive account.
-                  </td>
-                </tr>
-              ) : (
-                filteredUsers.map((member) => {
-                  const av = getAvatarColors(member.email || member.name);
-                  const assigned = member.assignedCount ?? member.totalAssigned ?? 0;
-                  const solved = member.solvedCount ?? member.resolvedTotal ?? 0;
-                  const pending = member.pendingCount ?? member.pendingDoubts ?? 0;
-
-                  return (
-                    <tr
-                      key={member._id}
-                      onClick={() => openMemberWorkDrawer(member)}
-                      className={`transition-colors cursor-pointer ${
-                        member.isActive
-                          ? 'bg-white hover:bg-gray-50/80'
-                          : 'bg-gray-50/60 opacity-75 hover:bg-gray-100/60'
-                      }`}
-                    >
-                      <td className="px-5 py-4 whitespace-nowrap">
-                        <div className="flex items-center gap-2.5">
-                          <span
-                            style={{ backgroundColor: av.bg, color: av.text }}
-                            className="h-9 w-9 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
-                          >
-                            {getInitials(member.name)}
-                          </span>
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-[15px] font-semibold text-[#111827] truncate">
-                              {member.name}
-                            </span>
-                            {member.role === 'ADMIN' && (
-                              <span className="inline-flex items-center gap-0.5 rounded-full bg-[#FFF4EC] px-2 py-0.5 text-[11px] font-semibold text-[#C2410C]">
-                                <ShieldCheck className="w-3 h-3" />
-                                HOD
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-
-                      <td className="px-4 py-4 text-[14px] text-slate-700 whitespace-nowrap">
-                        {member.email}
-                      </td>
-
-                      <td className="px-4 py-4 whitespace-nowrap">
-                        <span className="inline-flex items-center rounded-full bg-gray-100 px-3 py-1 text-[13px] font-semibold text-gray-700">
-                          {member.department}
-                        </span>
-                      </td>
-
-                      <td className="px-4 py-4 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-semibold ${
-                            member.isActive
-                              ? 'bg-[#ECFDF3] text-[#15803D]'
-                              : 'bg-gray-100 text-gray-500'
-                          }`}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              member.isActive ? 'bg-emerald-500' : 'bg-gray-400'
-                            }`}
-                          />
-                          {member.isActive ? 'Active' : 'Inactive'}
-                        </span>
-                      </td>
-
-                      <td className="px-4 py-4 text-[14px] font-semibold text-[#111827] tabular-nums whitespace-nowrap">
-                        {assigned}
-                      </td>
-
-                      <td className="px-4 py-4 text-[14px] font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
-                        {solved}
-                      </td>
-
-                      <td className="px-4 py-4 text-[14px] font-semibold text-amber-700 tabular-nums whitespace-nowrap">
-                        {pending}
-                      </td>
-
-                      <td className="px-5 py-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openMemberWorkDrawer(member);
-                          }}
-                          className="rounded-lg bg-[#111827] hover:bg-[#1F2937] px-4 py-2 text-[13px] font-semibold text-white transition-colors cursor-pointer"
-                        >
-                          View Work
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* Compact Admin / HOD Accounts Section (separated from Executive Team Directory) */}
-      {admins.length > 0 && (
-        <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#E5E7EB] flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[#FB7336]" />
-              <h3 className="font-heading text-sm font-bold text-[#111827]">
-                Admin / HOD Accounts
-              </h3>
-              <span className="rounded-full bg-[#FFF4EC] border border-[#FDBA8C]/60 px-2.5 py-0.5 text-[11px] font-semibold text-[#C2410C] tabular-nums">
-                {admins.length} Admin{admins.length !== 1 ? 's' : ''}
-              </span>
-            </div>
-            <span className="text-[11px] text-gray-500">
-              Full portal control across all departments &amp; reports
-            </span>
           </div>
 
           <div className="divide-y divide-[#E5E7EB]">
-            {admins.map((admin) => {
-              const av = getAvatarColors(admin.email || admin.name);
-              const isSelf = String(admin._id) === String(currentAdminId);
-              return (
-                <div
-                  key={admin._id}
-                  className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 bg-white hover:bg-gray-50/60 transition-colors"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span
-                      style={{ backgroundColor: av.bg, color: av.text }}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold shrink-0"
-                    >
-                      {getInitials(admin.name)}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-[#111827] truncate">
-                          {admin.name}
-                        </span>
-                        <span className="rounded-full bg-[#FFF4EC] px-2 py-0.5 text-[10px] font-semibold text-[#C2410C]">
-                          Admin / HOD
-                        </span>
-                        {isSelf && (
-                          <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-600">
-                            You
+            {filteredAdmins.length === 0 ? (
+              <div className="px-6 py-12 text-center text-[14px] text-gray-500">
+                No Admin / HOD accounts match your search.
+              </div>
+            ) : (
+              filteredAdmins.map((admin) => {
+                const av = getAvatarColors(admin.email || admin.name);
+                const isSelf = String(admin._id) === String(currentAdminId);
+                return (
+                  <div
+                    key={admin._id}
+                    className="px-5 py-4 flex flex-wrap items-center justify-between gap-3 bg-white hover:bg-gray-50/60 transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        style={{ backgroundColor: av.bg, color: av.text }}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-full text-xs font-bold shrink-0"
+                      >
+                        {getInitials(admin.name)}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center flex-wrap gap-2">
+                          <span className="text-[15px] font-semibold text-[#111827] truncate">
+                            {admin.name}
                           </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-gray-500 truncate">
-                        {admin.email} &bull; {admin.department || 'Administration'}
+                          <span className="rounded-full bg-[#FFF4EC] border border-[#FDBA8C]/60 px-2 py-0.5 text-[11px] font-semibold text-[#C2410C]">
+                            Admin / HOD
+                          </span>
+                          {isSelf && (
+                            <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-600">
+                              You
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-gray-500 truncate mt-0.5">
+                          {admin.email} &bull; {admin.department || 'Administration'}
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                        admin.isActive !== false
-                          ? 'bg-[#ECFDF3] text-[#15803D]'
-                          : 'bg-gray-100 text-gray-500'
-                      }`}
-                    >
+                    <div className="flex items-center gap-2 shrink-0">
                       <span
-                        className={`h-1.5 w-1.5 rounded-full ${
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
                           admin.isActive !== false
-                            ? 'bg-emerald-500'
-                            : 'bg-gray-400'
+                            ? 'bg-[#ECFDF3] text-[#15803D]'
+                            : 'bg-gray-100 text-gray-500'
                         }`}
-                      />
-                      {admin.isActive !== false ? 'Active' : 'Inactive'}
-                    </span>
-
-                    {!isSelf && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateUser(admin._id, {
-                            isActive: !(admin.isActive !== false),
-                          })
-                        }
-                        className="rounded-lg border border-[#E5E7EB] bg-white hover:bg-gray-50 px-2.5 py-1 text-[11px] font-semibold text-gray-700 cursor-pointer"
                       >
-                        {admin.isActive !== false ? 'Deactivate' : 'Activate'}
-                      </button>
-                    )}
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            admin.isActive !== false
+                              ? 'bg-emerald-500'
+                              : 'bg-gray-400'
+                          }`}
+                        />
+                        {admin.isActive !== false ? 'Active' : 'Inactive'}
+                      </span>
+
+                      {!isSelf && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateUser(admin._id, {
+                              isActive: !(admin.isActive !== false),
+                            })
+                          }
+                          className="rounded-lg border border-[#E5E7EB] bg-white hover:bg-gray-50 px-3 py-1.5 text-xs font-semibold text-gray-700 cursor-pointer"
+                        >
+                          {admin.isActive !== false ? 'Deactivate' : 'Activate'}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </section>
       )}

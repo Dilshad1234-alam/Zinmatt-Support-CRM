@@ -6,6 +6,8 @@ import {
   Users,
   Download,
   ChevronDown,
+  X,
+  Filter,
 } from 'lucide-react';
 import {
   DEPARTMENTS,
@@ -20,11 +22,11 @@ import {
 } from '../data/constants';
 
 const REPORT_TABS = [
-  { id: 'employee', label: 'Employee-wise Reports' },
-  { id: 'daily', label: 'Daily Doubt Reports' },
-  { id: 'department', label: 'Department-wise Reports' },
-  { id: 'batch', label: 'Batch-wise Reports' },
-  { id: 'pending', label: 'Pending & Forwarded' },
+  { id: 'employee', label: 'Team' },
+  { id: 'daily', label: 'Daily' },
+  { id: 'department', label: 'Department' },
+  { id: 'batch', label: 'Batch' },
+  { id: 'pending', label: 'Pending / Fwd' },
 ];
 
 function isForwardedDoubt(ticket) {
@@ -38,6 +40,26 @@ function isPendingDoubt(ticket) {
   return !isSolvedStatus(ticket.status) && !isForwardedDoubt(ticket);
 }
 
+function getISTDateKey(dateInput = new Date()) {
+  if (!dateInput) return '';
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(dateInput));
+  } catch {
+    return '';
+  }
+}
+
+function getActionReason(ticket) {
+  if (isForwardedDoubt(ticket)) return 'Forwarded';
+  if (isPendingDoubt(ticket)) return 'Awaiting Follow-up';
+  return '';
+}
+
 export default function ReportsView({
   tickets = [],
   users = [],
@@ -49,6 +71,18 @@ export default function ReportsView({
     ? activeTab
     : 'employee';
   const [dateRange, setDateRange] = useState('30d');
+  const [drilldown, setDrilldown] = useState(null);
+
+  const handleTabSwitch = (tabId) => {
+    setDrilldown(null);
+    onChangeTab(tabId);
+  };
+
+  const toggleDrilldown = (next) => {
+    setDrilldown((prev) =>
+      prev && prev.type === next.type && prev.id === next.id ? null : next
+    );
+  };
 
   const activeExecutives = useMemo(
     () =>
@@ -62,6 +96,10 @@ export default function ReportsView({
 
   const rangedTickets = useMemo(() => {
     if (dateRange === 'all') return tickets;
+    if (dateRange === 'today') {
+      const todayKey = getISTDateKey(new Date());
+      return tickets.filter((t) => getISTDateKey(t.createdAt) === todayKey);
+    }
     const days = dateRange === '7d' ? 7 : 30;
     const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
     return tickets.filter((t) => new Date(t.createdAt).getTime() >= cutoff);
@@ -86,7 +124,34 @@ export default function ReportsView({
     };
   }, [rangedTickets, activeExecutives]);
 
-  // Employee-wise metrics computed strictly from active EXECUTIVE accounts & ranged MongoDB doubts
+  const executiveNameToId = useMemo(() => {
+    const map = new Map();
+    activeExecutives.forEach((exec) => {
+      const id = String(exec._id || exec.id);
+      if (exec.name?.trim()) {
+        map.set(exec.name.trim().toLowerCase(), id);
+      }
+    });
+    return map;
+  }, [activeExecutives]);
+
+  const activeExecutiveIds = useMemo(
+    () => new Set(activeExecutives.map((exec) => String(exec._id || exec.id))),
+    [activeExecutives]
+  );
+
+  const resolveTicketExecutiveId = (t) => {
+    const assignedId = String(t.assignedTo?._id || t.assignedTo?.id || '');
+    const createdId = String(t.createdBy?._id || t.createdBy || '');
+    const replySenderKey = String(t.replies?.[0]?.senderName || '')
+      .trim()
+      .toLowerCase();
+    if (activeExecutiveIds.has(assignedId)) return assignedId;
+    if (activeExecutiveIds.has(createdId)) return createdId;
+    return executiveNameToId.get(replySenderKey) || null;
+  };
+
+  // 1. Team summary rows
   const employeeRows = useMemo(() => {
     const map = new Map();
     activeExecutives.forEach((exec) => {
@@ -94,7 +159,6 @@ export default function ReportsView({
       map.set(id, {
         id,
         name: exec.name,
-        shortName: exec.name.split(' ')[0],
         email: exec.email || '',
         department: exec.department || 'Support Team',
         totalLogged: 0,
@@ -107,11 +171,14 @@ export default function ReportsView({
     rangedTickets.forEach((t) => {
       const assignedId = String(t.assignedTo?._id || t.assignedTo?.id || '');
       const createdId = String(t.createdBy?._id || t.createdBy || '');
+      const replySenderKey = String(t.replies?.[0]?.senderName || '')
+        .trim()
+        .toLowerCase();
       const targetId = map.has(assignedId)
         ? assignedId
         : map.has(createdId)
         ? createdId
-        : null;
+        : executiveNameToId.get(replySenderKey) || null;
 
       if (!targetId) return;
       const row = map.get(targetId);
@@ -129,11 +196,49 @@ export default function ReportsView({
             ? Math.round((row.solved / row.totalLogged) * 100)
             : 0,
       }))
-      .sort((a, b) => b.totalLogged - a.totalLogged || a.name.localeCompare(b.name));
-  }, [activeExecutives, rangedTickets]);
+      .sort(
+        (a, b) => b.totalLogged - a.totalLogged || a.name.localeCompare(b.name)
+      );
+  }, [activeExecutives, rangedTickets, executiveNameToId]);
 
-  // Department-wise breakdown across the exact 5 Zinmatt departments
-  const departmentBreakdown = useMemo(() => {
+  // 2. Daily summary rows (IST, newest first)
+  const dailyRows = useMemo(() => {
+    const map = {};
+    rangedTickets.forEach((t) => {
+      const d = new Date(t.createdAt);
+      const key = getISTDateKey(d) || d.toISOString().slice(0, 10);
+      if (!map[key]) {
+        map[key] = {
+          dateKey: key,
+          label: d.toLocaleDateString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            weekday: 'short',
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+          }),
+          total: 0,
+          solved: 0,
+          pending: 0,
+          forwarded: 0,
+        };
+      }
+      map[key].total += 1;
+      if (isSolvedStatus(t.status)) map[key].solved += 1;
+      else if (isForwardedDoubt(t)) map[key].forwarded += 1;
+      else map[key].pending += 1;
+    });
+    return Object.values(map)
+      .map((row) => ({
+        ...row,
+        completionRate:
+          row.total > 0 ? Math.round((row.solved / row.total) * 100) : 0,
+      }))
+      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  }, [rangedTickets]);
+
+  // 3. Department summary rows across all 5 Zinmatt departments
+  const departmentRows = useMemo(() => {
     const counts = Object.fromEntries(DEPARTMENTS.map((d) => [d, 0]));
     const solvedMap = Object.fromEntries(DEPARTMENTS.map((d) => [d, 0]));
     const pendingMap = Object.fromEntries(DEPARTMENTS.map((d) => [d, 0]));
@@ -154,7 +259,6 @@ export default function ReportsView({
       const count = counts[name];
       return {
         name,
-        shortName: name.split(' ')[0],
         count,
         solved: solvedMap[name],
         pending: pendingMap[name],
@@ -166,36 +270,7 @@ export default function ReportsView({
     });
   }, [rangedTickets]);
 
-  // Daily doubt grouping
-  const dailyRows = useMemo(() => {
-    const map = {};
-    rangedTickets.forEach((t) => {
-      const d = new Date(t.createdAt);
-      const key = d.toISOString().slice(0, 10);
-      if (!map[key]) {
-        map[key] = {
-          dateKey: key,
-          label: d.toLocaleDateString('en-IN', {
-            day: '2-digit',
-            month: 'short',
-          }),
-          total: 0,
-          solved: 0,
-          pending: 0,
-          forwarded: 0,
-        };
-      }
-      map[key].total += 1;
-      if (isSolvedStatus(t.status)) map[key].solved += 1;
-      else if (isForwardedDoubt(t)) map[key].forwarded += 1;
-      else map[key].pending += 1;
-    });
-    return Object.values(map)
-      .sort((a, b) => a.dateKey.localeCompare(b.dateKey))
-      .slice(-10);
-  }, [rangedTickets]);
-
-  // Batch-wise grouping
+  // 4. Batch summary rows
   const batchRows = useMemo(() => {
     const map = {};
     rangedTickets.forEach((t) => {
@@ -224,7 +299,7 @@ export default function ReportsView({
       .sort((a, b) => b.total - a.total);
   }, [rangedTickets]);
 
-  // Pending & Forwarded queue
+  // 5. Pending / Forwarded student doubts
   const pendingAndForwarded = useMemo(
     () =>
       rangedTickets.filter(
@@ -233,92 +308,38 @@ export default function ReportsView({
     [rangedTickets]
   );
 
-  // Left chart dataset driven by active report tab
-  const chartSeries = useMemo(() => {
-    if (currentTab === 'daily') {
-      return {
-        title: 'Daily Doubt Volume',
-        subtitle: 'Logged vs. solved student doubts per day',
-        bars: dailyRows.map((d) => ({
-          id: d.dateKey,
-          label: d.label,
-          value: d.total,
-          display: `${d.solved}/${d.total}`,
-          tooltip: `${d.label}: ${d.solved} solved / ${d.total} logged`,
-        })),
-      };
+  // Matching student doubts when clicking a summary row
+  const drilldownTickets = useMemo(() => {
+    if (!drilldown) return [];
+    if (drilldown.type === 'employee') {
+      return rangedTickets.filter(
+        (t) => resolveTicketExecutiveId(t) === drilldown.id
+      );
     }
-    if (currentTab === 'department') {
-      return {
-        title: 'Department-wise Doubt Volume',
-        subtitle: 'Student doubt volume across all 5 Zinmatt departments',
-        bars: departmentBreakdown.map((d) => ({
-          id: d.name,
-          label: d.shortName,
-          value: d.count,
-          display: `${d.solved}/${d.count}`,
-          tooltip: `${d.name}: ${d.solved} solved / ${d.count} logged`,
-        })),
-      };
+    if (drilldown.type === 'department') {
+      return rangedTickets.filter((t) => {
+        const dept = DEPARTMENTS.includes(t.department)
+          ? t.department
+          : 'Support Team';
+        return dept === drilldown.id;
+      });
     }
-    if (currentTab === 'batch') {
-      return {
-        title: 'Batch-wise Doubt Volume',
-        subtitle: 'Top student batches by logged doubt count',
-        bars: batchRows.slice(0, 8).map((b) => ({
-          id: b.batch,
-          label: b.batch,
-          value: b.total,
-          display: `${b.solved}/${b.total}`,
-          tooltip: `${b.batch}: ${b.solved} solved / ${b.total} logged`,
-        })),
-      };
+    if (drilldown.type === 'batch') {
+      return rangedTickets.filter((t) => {
+        const b = getTicketBatchLabel(t);
+        const key = b === '—' ? 'Unspecified Batch' : b;
+        return key === drilldown.id;
+      });
     }
-    if (currentTab === 'pending') {
-      return {
-        title: 'Pending & Forwarded by Executive',
-        subtitle: 'Open follow-ups and forwarded doubts per team member',
-        bars: employeeRows.map((emp) => ({
-          id: emp.id,
-          label: emp.shortName,
-          value: emp.pending + emp.forwarded,
-          display: `${emp.pending + emp.forwarded}`,
-          tooltip: `${emp.name}: ${emp.pending} pending, ${emp.forwarded} forwarded`,
-        })),
-      };
+    if (drilldown.type === 'daily') {
+      return rangedTickets.filter(
+        (t) => getISTDateKey(t.createdAt) === drilldown.id
+      );
     }
-    return {
-      title: 'Employee-wise Doubt Volume',
-      subtitle: `Solved / total doubts per executive (${
-        dateRange === '7d'
-          ? 'Last 7 Days'
-          : dateRange === '30d'
-          ? 'Last 30 Days'
-          : 'All Time'
-      })`,
-      bars: employeeRows.map((emp) => ({
-        id: emp.id,
-        label: emp.shortName,
-        value: emp.totalLogged,
-        display: `${emp.solved}/${emp.totalLogged}`,
-        tooltip: `${emp.name}: ${emp.solved} solved / ${emp.totalLogged} total logged`,
-      })),
-    };
-  }, [
-    currentTab,
-    dailyRows,
-    departmentBreakdown,
-    batchRows,
-    employeeRows,
-    dateRange,
-  ]);
+    return [];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drilldown, rangedTickets, activeExecutiveIds, executiveNameToId]);
 
-  const maxBarValue = Math.max(
-    1,
-    ...chartSeries.bars.map((b) => b.value)
-  );
-
-  // Export CSV with exact 8-field CRM columns + Executive & Logged Date
   const handleExportCsv = () => {
     const headers = [
       'Doubt ID',
@@ -334,7 +355,13 @@ export default function ReportsView({
       'Logged Date',
     ];
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = rangedTickets.map((t) =>
+    const exportSource =
+      currentTab === 'pending'
+        ? pendingAndForwarded
+        : drilldown
+        ? drilldownTickets
+        : rangedTickets;
+    const rows = exportSource.map((t) =>
       [
         t.ticketCode,
         t.studentName,
@@ -357,17 +384,113 @@ export default function ReportsView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `zinmatt-student-doubts-report-${dateRange}-${new Date()
+    a.download = `zinmatt-report-${currentTab}-${dateRange}-${new Date()
       .toISOString()
       .slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
+  const renderDoubtRow = (ticket) => {
+    const st = STATUS_PILL_STYLES[ticket.status] || STATUS_PILL_STYLES.Pending;
+    const displayStatus =
+      ticket.status === 'Resolved' ? 'Solved' : ticket.status;
+    const forwardLabel = getTicketForwardLabel(ticket);
+    const reason = getActionReason(ticket);
+    const problemText = ticket.description || ticket.subject || '';
+    const solutionText = getTicketSolutionText(ticket);
+
+    return (
+      <tr key={ticket._id} className="hover:bg-gray-50/70 transition-colors">
+        <td className="px-5 py-3.5 align-middle text-xs font-semibold text-[#FB7336] whitespace-nowrap">
+          {ticket.ticketCode}
+        </td>
+        <td className="px-4 py-3.5 align-middle text-xs font-semibold text-[#111827] whitespace-nowrap">
+          {ticket.studentName}
+        </td>
+        <td className="px-4 py-3.5 align-middle whitespace-nowrap">
+          <div className="text-xs font-medium text-slate-800 tabular-nums">
+            {ticket.studentPhone || ticket.studentEmail || '—'}
+          </div>
+          <div className="text-[11px] text-slate-500 mt-0.5">
+            {getTicketBatchLabel(ticket)}
+          </div>
+        </td>
+        <td className="px-4 py-3.5 align-middle min-w-[220px] max-w-[280px]">
+          <p
+            title={problemText}
+            className="text-xs text-[#111827] leading-snug line-clamp-2"
+          >
+            {problemText}
+          </p>
+        </td>
+        <td className="px-4 py-3.5 align-middle min-w-[220px] max-w-[280px]">
+          {solutionText ? (
+            <p
+              title={solutionText}
+              className="text-xs text-slate-700 leading-snug line-clamp-2"
+            >
+              {solutionText}
+            </p>
+          ) : (
+            <span className="text-xs text-gray-400 italic">
+              Pending solution
+            </span>
+          )}
+        </td>
+        <td className="px-4 py-3.5 align-middle min-w-[175px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${st.bg} ${st.text} ${st.border}`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
+              {displayStatus}
+            </span>
+            {reason && (
+              <span
+                title={
+                  reason === 'Forwarded'
+                    ? forwardLabel !== 'None'
+                      ? `Routed to ${forwardLabel}`
+                      : 'Forwarded to another department or team member'
+                    : 'Pending student follow-up'
+                }
+                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap ${
+                  reason === 'Forwarded'
+                    ? 'border-[#C7D2FE] bg-[#EEF2FF] text-[#3730A3]'
+                    : 'border-[#FCD9BD] bg-[#FEF3EB] text-[#B45309]'
+                }`}
+              >
+                {reason}
+              </span>
+            )}
+          </div>
+          {forwardLabel !== 'None' && (
+            <div
+              title={`Forwarded to ${forwardLabel}`}
+              className="mt-1 text-xs font-medium text-slate-600 leading-snug whitespace-nowrap"
+            >
+              → {forwardLabel}
+            </div>
+          )}
+        </td>
+        <td className="px-5 py-3.5 align-middle text-right whitespace-nowrap">
+          <button
+            type="button"
+            onClick={() => onManageTicket(ticket._id)}
+            className="rounded-lg bg-[#111827] hover:bg-[#1F2937] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+          >
+            Manage
+          </button>
+        </td>
+      </tr>
+    );
+  };
+
   return (
     <div className="space-y-5">
-      {/* Top Tabs + Date Range + Export CSV */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+      {/* Simple Top Tabs + Time Selector + Export CSV */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           {REPORT_TABS.map((tab) => {
             const active = currentTab === tab.id;
@@ -375,8 +498,8 @@ export default function ReportsView({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => onChangeTab(tab.id)}
-                className={`rounded-full px-4 py-1.5 text-xs font-medium transition-all cursor-pointer border ${
+                onClick={() => handleTabSwitch(tab.id)}
+                className={`rounded-full px-4 py-1.5 text-xs font-medium whitespace-nowrap transition-all cursor-pointer border ${
                   active
                     ? 'brand-gradient border-transparent text-white font-semibold shadow-xs'
                     : 'bg-white border-[#E5E7EB] text-gray-700 hover:bg-gray-50'
@@ -393,11 +516,12 @@ export default function ReportsView({
             <select
               value={dateRange}
               onChange={(e) => setDateRange(e.target.value)}
-              aria-label="Report date range"
+              aria-label="Report time period"
               className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3.5 pr-8 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer"
             >
-              <option value="7d">Last 7 Days</option>
-              <option value="30d">Last 30 Days</option>
+              <option value="today">Today</option>
+              <option value="7d">7 Days</option>
+              <option value="30d">30 Days</option>
               <option value="all">All Time</option>
             </select>
             <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -414,205 +538,113 @@ export default function ReportsView({
         </div>
       </div>
 
-      {/* 4 Real Live KPI Cards */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5">
+      {/* 4 Clean KPI Cards: Solved, Pending, Forwarded, Active Team */}
+      <section className="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-gray-600">
-              Total Solved Doubts
-            </span>
+            <span className="text-xs font-medium text-gray-600">Solved</span>
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#ECFDF3] text-[#15803D]">
               <CheckCircle2 className="w-4 h-4" />
             </span>
           </div>
-          <div className="font-heading text-3xl font-bold text-[#111827] tabular-nums mt-2.5">
+          <div className="font-heading text-3xl font-bold text-[#111827] tabular-nums mt-2">
             {kpis.solvedCount.toLocaleString()}
           </div>
-          <div className="text-[11.5px] text-gray-500 mt-2">
-            Out of {kpis.totalCount} logged student doubt
-            {kpis.totalCount !== 1 ? 's' : ''}
+          <div className="text-[11.5px] text-gray-500 mt-1.5">
+            Out of {kpis.totalCount} total doubts
           </div>
         </div>
 
-        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5">
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-gray-600">
-              Pending Doubts
-            </span>
+            <span className="text-xs font-medium text-gray-600">Pending</span>
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#FFF4EC] text-[#C2410C]">
               <Clock className="w-4 h-4" />
             </span>
           </div>
-          <div className="font-heading text-3xl font-bold text-[#111827] tabular-nums mt-2.5">
+          <div className="font-heading text-3xl font-bold text-[#111827] tabular-nums mt-2">
             {kpis.pendingCount.toLocaleString()}
           </div>
-          <div className="text-[11.5px] text-gray-500 mt-2">
-            Not solved or awaiting follow-up
+          <div className="text-[11.5px] text-gray-500 mt-1.5">
+            Awaiting follow-up
           </div>
         </div>
 
-        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5">
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-gray-600">
-              Forwarded Doubts
+              Forwarded
             </span>
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#EEF2FF] text-[#4F46E5]">
               <Forward className="w-4 h-4" />
             </span>
           </div>
-          <div className="font-heading text-3xl font-bold text-[#111827] tabular-nums mt-2.5">
+          <div className="font-heading text-3xl font-bold text-[#111827] tabular-nums mt-2">
             {kpis.forwardedCount.toLocaleString()}
           </div>
-          <div className="text-[11.5px] text-gray-500 mt-2">
-            Routed to another department or executive
+          <div className="text-[11.5px] text-gray-500 mt-1.5">
+            Routed across teams
           </div>
         </div>
 
-        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5">
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-gray-600">
-              Active Team Members
+              Active Team
             </span>
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-gray-100 text-[#111827]">
               <Users className="w-4 h-4" />
             </span>
           </div>
-          <div className="font-heading text-3xl font-bold text-[#111827] tabular-nums mt-2.5">
+          <div className="font-heading text-3xl font-bold text-[#111827] tabular-nums mt-2">
             {kpis.activeMembersCount.toLocaleString()}
           </div>
-          <div className="text-[11.5px] text-gray-500 mt-2">
-            Across {DEPARTMENTS.length} Zinmatt departments
+          <div className="text-[11.5px] text-gray-500 mt-1.5">
+            Across {DEPARTMENTS.length} departments
           </div>
         </div>
       </section>
 
-      {/* Middle 2-Column Analytics Section */}
-      <section className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        {/* Left: Vertical Brand-Gradient Bar Chart */}
-        <div className="xl:col-span-7 rounded-2xl border border-[#E5E7EB] bg-white p-5 flex flex-col">
-          <div className="flex items-start justify-between gap-2 mb-4">
-            <div>
-              <h2 className="font-heading text-[15px] font-bold text-[#111827]">
-                {chartSeries.title}
-              </h2>
-              <p className="text-xs text-gray-500 mt-0.5">
-                {chartSeries.subtitle}
-              </p>
-            </div>
-            <span className="rounded-full border border-[#E5E7EB] bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-700 tabular-nums shrink-0">
-              {kpis.totalCount} total
-            </span>
-          </div>
-
-          {chartSeries.bars.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center min-h-[220px] text-xs text-gray-400">
-              No student doubts logged in this date range yet.
-            </div>
-          ) : (
-            <div className="flex-1 flex items-end justify-between gap-3 pt-4 pb-1 px-2 min-h-[220px]">
-              {chartSeries.bars.map((bar) => {
-                const heightPct =
-                  bar.value > 0
-                    ? Math.max(14, Math.round((bar.value / maxBarValue) * 100))
-                    : 4;
-                return (
-                  <div
-                    key={bar.id}
-                    className="flex-1 flex flex-col items-center gap-2 min-w-0"
-                  >
-                    <span className="text-[11px] font-semibold text-gray-700 tabular-nums">
-                      {bar.display}
-                    </span>
-                    <div className="w-full max-w-[44px] h-[160px] flex items-end justify-center">
-                      <div
-                        className={`w-full rounded-t-xl transition-all duration-300 ${
-                          bar.value > 0 ? 'brand-gradient' : 'bg-gray-100'
-                        }`}
-                        style={{ height: `${heightPct}%` }}
-                        title={bar.tooltip}
-                      />
-                    </div>
-                    <span className="text-[11px] font-medium text-gray-600 truncate max-w-full">
-                      {bar.label}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Right: Department-wise Doubt Breakdown (5 Zinmatt Departments) */}
-        <div className="xl:col-span-5 rounded-2xl border border-[#E5E7EB] bg-white p-5">
-          <h2 className="font-heading text-[15px] font-bold text-[#111827]">
-            Department-wise Doubt Breakdown
-          </h2>
-          <p className="text-xs text-gray-500 mt-0.5 mb-5">
-            Live student doubt distribution across all 5 Zinmatt departments
-          </p>
-
-          <div className="space-y-4">
-            {departmentBreakdown.map((dept) => (
-              <div key={dept.name}>
-                <div className="flex items-center justify-between text-xs mb-1.5">
-                  <span className="font-semibold text-[#111827] truncate pr-2">
-                    {dept.name}
-                  </span>
-                  <span className="font-semibold text-gray-700 tabular-nums shrink-0">
-                    {dept.count} ({dept.percent}%)
-                  </span>
-                </div>
-                <div className="h-2.5 w-full rounded-full bg-gray-100 overflow-hidden">
-                  <div
-                    className="h-full rounded-full brand-gradient transition-all duration-300"
-                    style={{
-                      width: `${dept.count > 0 ? Math.max(6, dept.percent) : 0}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* Bottom Summary Table — Switches cleanly for Pending & Forwarded or Batch-wise, else Employee-wise Performance Summary */}
+      {/* Active Tab Summary Table */}
       {currentTab === 'pending' ? (
         <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E5E7EB] flex items-center justify-between">
+          <div className="px-5 py-4 border-b border-[#E5E7EB] flex items-center justify-between gap-2">
             <div>
               <h2 className="font-heading text-[15px] font-bold text-[#111827]">
-                Pending &amp; Forwarded Student Doubts
+                Pending / Forwarded Doubts
               </h2>
               <p className="text-xs text-gray-500 mt-0.5">
                 Student doubts awaiting follow-up or routed to another team
               </p>
             </div>
-            <span className="rounded-full bg-[#FFF4EC] px-2.5 py-1 text-[11px] font-semibold text-[#C2410C]">
+            <span className="rounded-full bg-[#FFF4EC] border border-[#FDBA8C]/60 px-2.5 py-1 text-[11px] font-semibold text-[#C2410C] tabular-nums">
               {pendingAndForwarded.length} open
             </span>
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[760px]">
+            <table className="w-full text-left border-collapse min-w-[980px]">
               <thead>
                 <tr className="border-b border-[#E5E7EB] bg-gray-50/50">
-                  <th className="px-5 py-3 text-[11.5px] font-semibold text-gray-600">
-                    Doubt ID
+                  <th className="px-5 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    ID
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
-                    Student Name &amp; Mobile
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Student Name
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
-                    Batch &amp; Response
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Mobile / Batch
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
                     Student Problem
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
-                    Status &amp; Forward
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Student Solution
                   </th>
-                  <th className="px-5 py-3 text-[11.5px] font-semibold text-gray-600 text-right">
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Status &amp; Reason
+                  </th>
+                  <th className="px-5 py-3 text-[12px] font-semibold text-slate-600 text-right whitespace-nowrap">
                     Action
                   </th>
                 </tr>
@@ -621,64 +653,110 @@ export default function ReportsView({
                 {pendingAndForwarded.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={7}
                       className="px-6 py-10 text-center text-xs text-gray-500"
                     >
-                      No pending or forwarded student doubts right now.
+                      No pending or forwarded student doubts in this period.
                     </td>
                   </tr>
                 ) : (
-                  pendingAndForwarded.map((ticket) => {
-                    const st =
-                      STATUS_PILL_STYLES[ticket.status] ||
-                      STATUS_PILL_STYLES.Pending;
-                    const forwardLabel = getTicketForwardLabel(ticket);
+                  pendingAndForwarded.map(renderDoubtRow)
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : currentTab === 'daily' ? (
+        <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#E5E7EB]">
+            <h2 className="font-heading text-[15px] font-bold text-[#111827]">
+              Daily Summary
+            </h2>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Click any date row to view matching student doubts below
+            </p>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[680px]">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-gray-50/50">
+                  <th className="px-5 py-3 text-[12px] font-semibold text-slate-600">
+                    Date (IST)
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
+                    Logged
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
+                    Solved
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
+                    Pending
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
+                    Forwarded
+                  </th>
+                  <th className="px-5 py-3 text-[12px] font-semibold text-slate-600 text-right">
+                    Completion
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {dailyRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="px-6 py-10 text-center text-xs text-gray-500"
+                    >
+                      No student doubts logged in this time period.
+                    </td>
+                  </tr>
+                ) : (
+                  dailyRows.map((row) => {
+                    const isSelected =
+                      drilldown?.type === 'daily' &&
+                      drilldown.id === row.dateKey;
                     return (
-                      <tr key={ticket._id} className="hover:bg-gray-50/70">
-                        <td className="px-5 py-3.5 text-xs font-semibold text-[#111827] whitespace-nowrap">
-                          {ticket.ticketCode}
+                      <tr
+                        key={row.dateKey}
+                        onClick={() =>
+                          toggleDrilldown({
+                            type: 'daily',
+                            id: row.dateKey,
+                            label: `Date: ${row.label}`,
+                          })
+                        }
+                        className={`cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-[#FFF4EC]/70'
+                            : 'hover:bg-gray-50/70'
+                        }`}
+                      >
+                        <td className="px-5 py-3.5 text-xs font-semibold text-[#111827]">
+                          {row.label}
                         </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap">
-                          <div className="text-xs font-semibold text-[#111827]">
-                            {ticket.studentName}
-                          </div>
-                          <div className="text-[11px] text-gray-500">
-                            {ticket.studentPhone || ticket.studentEmail || '—'}
-                          </div>
+                        <td className="px-4 py-3.5 text-xs font-semibold text-[#111827] tabular-nums">
+                          {row.total}
                         </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap">
-                          <div className="text-xs font-medium text-[#111827]">
-                            {getTicketBatchLabel(ticket)}
-                          </div>
-                          <div className="text-[10.5px] text-gray-500">
-                            {getTicketResponseLabel(ticket)}
-                          </div>
+                        <td className="px-4 py-3.5 text-xs font-semibold text-emerald-700 tabular-nums">
+                          {row.solved}
                         </td>
-                        <td className="px-4 py-3.5 max-w-[240px]">
-                          <p className="text-xs text-gray-700 line-clamp-2">
-                            {ticket.description || ticket.subject}
-                          </p>
+                        <td className="px-4 py-3.5 text-xs font-semibold text-[#C2410C] tabular-nums">
+                          {row.pending}
                         </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap">
+                        <td className="px-4 py-3.5 text-xs font-semibold text-indigo-700 tabular-nums">
+                          {row.forwarded}
+                        </td>
+                        <td className="px-5 py-3.5 text-right">
                           <span
-                            className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${st.bg} ${st.text} ${st.border}`}
+                            className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                              row.completionRate >= 80
+                                ? 'bg-[#ECFDF3] text-[#15803D]'
+                                : 'bg-gray-100 text-gray-700'
+                            }`}
                           >
-                            {ticket.status}
+                            {row.completionRate}%
                           </span>
-                          {forwardLabel !== 'None' && (
-                            <div className="text-[10.5px] font-medium text-[#C2410C] mt-1">
-                              Fwd: {forwardLabel}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => onManageTicket(ticket._id)}
-                            className="rounded-lg bg-[#111827] hover:bg-[#1F2937] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                          >
-                            Manage
-                          </button>
                         </td>
                       </tr>
                     );
@@ -688,59 +766,73 @@ export default function ReportsView({
             </table>
           </div>
         </section>
-      ) : currentTab === 'batch' ? (
+      ) : currentTab === 'department' ? (
         <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden">
           <div className="px-5 py-4 border-b border-[#E5E7EB]">
             <h2 className="font-heading text-[15px] font-bold text-[#111827]">
-              Batch-wise Student Doubt Summary
+              Department Summary
             </h2>
             <p className="text-xs text-gray-500 mt-0.5">
-              Total logged, solved, pending, forwarded, and completion rate by batch
+              Click any department row to view matching student doubts below
             </p>
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[680px]">
+            <table className="w-full text-left border-collapse min-w-[700px]">
               <thead>
                 <tr className="border-b border-[#E5E7EB] bg-gray-50/50">
-                  <th className="px-5 py-3 text-[11.5px] font-semibold text-gray-600">
-                    Batch
+                  <th className="px-5 py-3 text-[12px] font-semibold text-slate-600">
+                    Department
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
-                    Total Logged
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
+                    Logged
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
+                    Share
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
                     Solved
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
                     Pending
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
                     Forwarded
                   </th>
-                  <th className="px-5 py-3 text-[11.5px] font-semibold text-gray-600 text-right">
-                    Completion Rate
+                  <th className="px-5 py-3 text-[12px] font-semibold text-slate-600 text-right">
+                    Completion
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
-                {batchRows.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={6}
-                      className="px-6 py-10 text-center text-xs text-gray-500"
+                {departmentRows.map((row) => {
+                  const isSelected =
+                    drilldown?.type === 'department' &&
+                    drilldown.id === row.name;
+                  return (
+                    <tr
+                      key={row.name}
+                      onClick={() =>
+                        toggleDrilldown({
+                          type: 'department',
+                          id: row.name,
+                          label: `Department: ${row.name}`,
+                        })
+                      }
+                      className={`cursor-pointer transition-colors ${
+                        isSelected
+                          ? 'bg-[#FFF4EC]/70'
+                          : 'hover:bg-gray-50/70'
+                      }`}
                     >
-                      No batch-wise student doubts logged in this period.
-                    </td>
-                  </tr>
-                ) : (
-                  batchRows.map((row) => (
-                    <tr key={row.batch} className="hover:bg-gray-50/70">
                       <td className="px-5 py-3.5 text-xs font-semibold text-[#111827]">
-                        {row.batch}
+                        {row.name}
                       </td>
                       <td className="px-4 py-3.5 text-xs font-semibold text-[#111827] tabular-nums">
-                        {row.total}
+                        {row.count}
+                      </td>
+                      <td className="px-4 py-3.5 text-xs text-gray-600 tabular-nums">
+                        {row.percent}%
                       </td>
                       <td className="px-4 py-3.5 text-xs font-semibold text-emerald-700 tabular-nums">
                         {row.solved}
@@ -754,7 +846,7 @@ export default function ReportsView({
                       <td className="px-5 py-3.5 text-right">
                         <span
                           className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
-                            row.completionRate >= 80
+                            row.count > 0 && row.completionRate >= 80
                               ? 'bg-[#ECFDF3] text-[#15803D]'
                               : 'bg-gray-100 text-gray-700'
                           }`}
@@ -763,7 +855,106 @@ export default function ReportsView({
                         </span>
                       </td>
                     </tr>
-                  ))
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : currentTab === 'batch' ? (
+        <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#E5E7EB]">
+            <h2 className="font-heading text-[15px] font-bold text-[#111827]">
+              Batch Summary
+            </h2>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Click any batch row to view matching student doubts below
+            </p>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[680px]">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-gray-50/50">
+                  <th className="px-5 py-3 text-[12px] font-semibold text-slate-600">
+                    Batch
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
+                    Logged
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
+                    Solved
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
+                    Pending
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
+                    Forwarded
+                  </th>
+                  <th className="px-5 py-3 text-[12px] font-semibold text-slate-600 text-right">
+                    Completion
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {batchRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="px-6 py-10 text-center text-xs text-gray-500"
+                    >
+                      No batch doubts logged in this time period.
+                    </td>
+                  </tr>
+                ) : (
+                  batchRows.map((row) => {
+                    const isSelected =
+                      drilldown?.type === 'batch' && drilldown.id === row.batch;
+                    return (
+                      <tr
+                        key={row.batch}
+                        onClick={() =>
+                          toggleDrilldown({
+                            type: 'batch',
+                            id: row.batch,
+                            label: `Batch: ${row.batch}`,
+                          })
+                        }
+                        className={`cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-[#FFF4EC]/70'
+                            : 'hover:bg-gray-50/70'
+                        }`}
+                      >
+                        <td className="px-5 py-3.5 text-xs font-semibold text-[#111827]">
+                          {row.batch}
+                        </td>
+                        <td className="px-4 py-3.5 text-xs font-semibold text-[#111827] tabular-nums">
+                          {row.total}
+                        </td>
+                        <td className="px-4 py-3.5 text-xs font-semibold text-emerald-700 tabular-nums">
+                          {row.solved}
+                        </td>
+                        <td className="px-4 py-3.5 text-xs font-semibold text-[#C2410C] tabular-nums">
+                          {row.pending}
+                        </td>
+                        <td className="px-4 py-3.5 text-xs font-semibold text-indigo-700 tabular-nums">
+                          {row.forwarded}
+                        </td>
+                        <td className="px-5 py-3.5 text-right">
+                          <span
+                            className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                              row.completionRate >= 80
+                                ? 'bg-[#ECFDF3] text-[#15803D]'
+                                : 'bg-gray-100 text-gray-700'
+                            }`}
+                          >
+                            {row.completionRate}%
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -773,10 +964,10 @@ export default function ReportsView({
         <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden">
           <div className="px-5 py-4 border-b border-[#E5E7EB]">
             <h2 className="font-heading text-[15px] font-bold text-[#111827]">
-              Employee-wise Performance Summary
+              Team Summary
             </h2>
             <p className="text-xs text-gray-500 mt-0.5">
-              Logged doubts, solved count, pending follow-ups, forwarded entries, and completion rate per team member
+              Click any team member row to view matching student doubts below
             </p>
           </div>
 
@@ -784,26 +975,26 @@ export default function ReportsView({
             <table className="w-full text-left border-collapse min-w-[740px]">
               <thead>
                 <tr className="border-b border-[#E5E7EB] bg-gray-50/50">
-                  <th className="px-5 py-3 text-[11.5px] font-semibold text-gray-600">
+                  <th className="px-5 py-3 text-[12px] font-semibold text-slate-600">
                     Team Member
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
                     Department
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
-                    Total Logged
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
+                    Logged
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
                     Solved
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
                     Pending
                   </th>
-                  <th className="px-4 py-3 text-[11.5px] font-semibold text-gray-600">
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
                     Forwarded
                   </th>
-                  <th className="px-5 py-3 text-[11.5px] font-semibold text-gray-600 text-right">
-                    Completion Rate
+                  <th className="px-5 py-3 text-[12px] font-semibold text-slate-600 text-right">
+                    Completion
                   </th>
                 </tr>
               </thead>
@@ -814,14 +1005,30 @@ export default function ReportsView({
                       colSpan={7}
                       className="px-6 py-10 text-center text-xs text-gray-500"
                     >
-                      No active team members found. Create team members from the Team section.
+                      No active team members found. Create team members from Team &amp; HOD.
                     </td>
                   </tr>
                 ) : (
                   employeeRows.map((row) => {
                     const av = getAvatarColors(row.email || row.name);
+                    const isSelected =
+                      drilldown?.type === 'employee' && drilldown.id === row.id;
                     return (
-                      <tr key={row.id} className="hover:bg-gray-50/70">
+                      <tr
+                        key={row.id}
+                        onClick={() =>
+                          toggleDrilldown({
+                            type: 'employee',
+                            id: row.id,
+                            label: `Team Member: ${row.name}`,
+                          })
+                        }
+                        className={`cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-[#FFF4EC]/70'
+                            : 'hover:bg-gray-50/70'
+                        }`}
+                      >
                         <td className="px-5 py-3.5">
                           <div className="flex items-center gap-2.5">
                             <span
@@ -864,6 +1071,81 @@ export default function ReportsView({
                       </tr>
                     );
                   })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Matching Student Doubts Drill-Down Panel (when clicking a row in Team, Daily, Department, or Batch) */}
+      {currentTab !== 'pending' && drilldown && (
+        <section className="rounded-2xl border border-[#FDBA8C] bg-white overflow-hidden shadow-xs">
+          <div className="px-5 py-3.5 border-b border-[#E5E7EB] bg-[#FFF8F3]/60 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center flex-wrap gap-2">
+              <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#FFF4EC] text-[#FB7336]">
+                <Filter className="w-3.5 h-3.5" />
+              </span>
+              <div>
+                <h3 className="font-heading text-sm font-bold text-[#111827]">
+                  {drilldown.label}
+                </h3>
+                <p className="text-[11.5px] text-gray-500">
+                  {drilldownTickets.length} matching doubt
+                  {drilldownTickets.length !== 1 ? 's' : ''} · Click Manage to inspect or update
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setDrilldown(null)}
+              className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white hover:bg-gray-50 px-3 py-1.5 text-xs font-semibold text-gray-700 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Clear Filter</span>
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[980px]">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-gray-50/50">
+                  <th className="px-5 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    ID
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Student Name
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Mobile / Batch
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Student Problem
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Student Solution
+                  </th>
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Status &amp; Reason
+                  </th>
+                  <th className="px-5 py-3 text-[12px] font-semibold text-slate-600 text-right whitespace-nowrap">
+                    Action
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {drilldownTickets.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-6 py-8 text-center text-xs text-gray-500"
+                    >
+                      No student doubts match this selection in the chosen time period.
+                    </td>
+                  </tr>
+                ) : (
+                  drilldownTickets.map(renderDoubtRow)
                 )}
               </tbody>
             </table>

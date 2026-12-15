@@ -1,22 +1,41 @@
 import { useMemo, useState } from 'react';
 import {
   Database,
-  SlidersHorizontal,
   Search,
+  Phone,
+  X,
   ChevronDown,
   RotateCcw,
+  Users,
+  MessageSquare,
+  CheckCircle2,
+  Clock,
+  CalendarCheck2,
 } from 'lucide-react';
 import {
-  CALL_RESPONSES,
-  DEPARTMENTS,
   STATUSES,
   STATUS_PILL_STYLES,
+  TIME_PERIOD_OPTIONS,
+  buildMobileCountMap,
+  countUniqueStudents,
   getTicketBatchLabel,
   getTicketForwardLabel,
   getTicketResponseLabel,
   getTicketSolutionText,
+  getUniqueBatches,
   isSolvedStatus,
+  isSolvedTodayIST,
+  matchesMobileQuery,
+  matchesTimePeriodIST,
+  normalizeMobileKey,
 } from '../data/constants';
+
+const QUICK_PERIOD_PILLS = [
+  { value: 'ALL', label: 'All Time' },
+  { value: 'DAY', label: 'Today' },
+  { value: 'WEEK', label: 'Week' },
+  { value: 'MONTH', label: 'Month' },
+];
 
 const FILTER_STATUS_OPTIONS = [
   'Solved',
@@ -37,8 +56,6 @@ export default function AllTicketsView({
   globalSearch,
   executiveFilter,
   onExecutiveFilterChange,
-  showExtraFilters,
-  onToggleExtraFilters,
   onOpenTicketDatabase,
   onReassignTicket,
   onChangeStatus,
@@ -46,13 +63,16 @@ export default function AllTicketsView({
   onManageTicket,
 }) {
   const [statusFilter, setStatusFilter] = useState('ALL');
-  const [departmentFilter, setDepartmentFilter] = useState('ALL');
-  const [responseFilter, setResponseFilter] = useState('ALL');
+  const [timePeriod, setTimePeriod] = useState('ALL');
+  const [batchFilter, setBatchFilter] = useState('ALL');
+  const [mobileFilter, setMobileFilter] = useState('');
   const [localSearch, setLocalSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState([]);
   const [page, setPage] = useState(1);
 
   const isAdmin = currentUser?.role === 'ADMIN';
+  const mobileCountMap = useMemo(() => buildMobileCountMap(tickets), [tickets]);
+  const batchOptions = useMemo(() => getUniqueBatches(tickets), [tickets]);
 
   const executiveTeam = useMemo(
     () =>
@@ -101,13 +121,13 @@ export default function AllTicketsView({
           return false;
         }
       }
-      if (departmentFilter !== 'ALL' && t.department !== departmentFilter) {
+      if (batchFilter !== 'ALL' && getTicketBatchLabel(t) !== batchFilter) {
         return false;
       }
-      if (
-        responseFilter !== 'ALL' &&
-        getTicketResponseLabel(t) !== responseFilter
-      ) {
+      if (!matchesTimePeriodIST(t, timePeriod)) {
+        return false;
+      }
+      if (mobileFilter.trim() && !matchesMobileQuery(t.studentPhone, mobileFilter)) {
         return false;
       }
       if (q) {
@@ -130,7 +150,10 @@ export default function AllTicketsView({
         ]
           .join(' ')
           .toLowerCase();
-        if (!hay.includes(q)) return false;
+        const digitMatch =
+          q.replace(/\D/g, '').length >= 4 &&
+          matchesMobileQuery(t.studentPhone, q);
+        if (!hay.includes(q) && !digitMatch) return false;
       }
       return true;
     });
@@ -139,11 +162,36 @@ export default function AllTicketsView({
     activeFilterTab,
     executiveFilter,
     statusFilter,
-    departmentFilter,
-    responseFilter,
+    timePeriod,
+    batchFilter,
+    mobileFilter,
     globalSearch,
     localSearch,
   ]);
+
+  const periodSummary = useMemo(() => {
+    const inPeriod = tickets.filter((t) => matchesTimePeriodIST(t, timePeriod));
+    const uniqueStudents = countUniqueStudents(inPeriod);
+    const totalDoubts = inPeriod.length;
+    const solvedCount = inPeriod.filter((t) => isSolvedStatus(t.status)).length;
+    const pendingCount = Math.max(0, totalDoubts - solvedCount);
+    const solvedPct =
+      totalDoubts > 0 ? Math.round((solvedCount / totalDoubts) * 100) : 0;
+
+    const solvedTodayTickets = tickets.filter((t) => isSolvedTodayIST(t));
+    const todaySolvedDoubtsCount = solvedTodayTickets.length;
+    const todaySolvedStudentsCount = countUniqueStudents(solvedTodayTickets);
+
+    return {
+      uniqueStudents,
+      totalDoubts,
+      solvedCount,
+      pendingCount,
+      solvedPct,
+      todaySolvedDoubtsCount,
+      todaySolvedStudentsCount,
+    };
+  }, [tickets, timePeriod]);
 
   const totalPages = Math.max(1, Math.ceil(filteredTickets.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -171,83 +219,261 @@ export default function AllTicketsView({
     activeFilterTab !== 'all' ||
     executiveFilter !== 'ALL' ||
     statusFilter !== 'ALL' ||
-    departmentFilter !== 'ALL' ||
-    responseFilter !== 'ALL' ||
+    timePeriod !== 'ALL' ||
+    batchFilter !== 'ALL' ||
+    mobileFilter.trim() !== '' ||
     localSearch.trim() !== '';
 
   const resetAll = () => {
     if (onChangeFilterTab) onChangeFilterTab('all');
     onExecutiveFilterChange('ALL');
     setStatusFilter('ALL');
-    setDepartmentFilter('ALL');
-    setResponseFilter('ALL');
+    setTimePeriod('ALL');
+    setBatchFilter('ALL');
+    setMobileFilter('');
     setLocalSearch('');
     setPage(1);
   };
 
   return (
     <div className="space-y-4">
-      {/* Header Strip */}
-      <div className="flex items-center gap-2.5">
-        <h2 className="font-heading text-xl font-bold text-[#111827]">
-          All Student Doubts
-        </h2>
-        <span className="rounded-full border border-[#E5E7EB] bg-gray-50 px-2.5 py-0.5 text-[11px] font-semibold text-gray-600 tabular-nums">
-          {tickets.length} doubt{tickets.length !== 1 ? 's' : ''} total
-        </span>
+      {/* Top Strip: Count Pill + Period Toggle (All Time / Today / Week / Month) */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <span className="rounded-full border border-[#E5E7EB] bg-gray-50 px-3 py-1 text-xs font-semibold text-gray-700 tabular-nums">
+            {periodSummary.totalDoubts} student doubt
+            {periodSummary.totalDoubts !== 1 ? 's' : ''}
+          </span>
+          <span className="text-xs text-gray-500">
+            across {periodSummary.uniqueStudents} unique student
+            {periodSummary.uniqueStudents !== 1 ? 's' : ''}
+          </span>
+        </div>
+
+        <div className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-1 whitespace-nowrap">
+          {QUICK_PERIOD_PILLS.map((pill) => {
+            const active = timePeriod === pill.value;
+            return (
+              <button
+                key={pill.value}
+                type="button"
+                onClick={() => {
+                  setTimePeriod(pill.value);
+                  setPage(1);
+                }}
+                className={`rounded-lg px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
+                  active
+                    ? 'brand-gradient text-white font-semibold shadow-xs'
+                    : 'text-gray-600 hover:text-gray-900 hover:bg-white/70'
+                }`}
+              >
+                {pill.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
+      {/* 5-Card Summary Strip: Total Students, Total Student Doubts, Solved, Pending, Solved Today */}
+      <section className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3.5">
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-gray-600 truncate">
+              Total Students
+            </span>
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#FFF4EC] text-[#FB7336] shrink-0">
+              <Users className="w-4 h-4" />
+            </span>
+          </div>
+          <div className="font-heading text-2xl font-bold text-[#111827] tabular-nums mt-2">
+            {periodSummary.uniqueStudents.toLocaleString()}
+          </div>
+          <div className="text-[11.5px] text-gray-500 mt-1">
+            Unique students logged
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-gray-600 truncate">
+              Total Student Doubts
+            </span>
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#FFF4EC] text-[#EA580C] shrink-0">
+              <MessageSquare className="w-4 h-4" />
+            </span>
+          </div>
+          <div className="font-heading text-2xl font-bold text-[#111827] tabular-nums mt-2">
+            {periodSummary.totalDoubts.toLocaleString()}
+          </div>
+          <div className="text-[11.5px] text-gray-500 mt-1">
+            {periodSummary.totalDoubts} doubt
+            {periodSummary.totalDoubts !== 1 ? 's' : ''} across{' '}
+            {periodSummary.uniqueStudents} student
+            {periodSummary.uniqueStudents !== 1 ? 's' : ''}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-gray-600 truncate">
+              Solved
+            </span>
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#ECFDF3] text-[#15803D] shrink-0">
+              <CheckCircle2 className="w-4 h-4" />
+            </span>
+          </div>
+          <div className="font-heading text-2xl font-bold text-emerald-700 tabular-nums mt-2">
+            {periodSummary.solvedCount.toLocaleString()}
+          </div>
+          <div className="text-[11.5px] text-emerald-600 font-medium mt-1">
+            {periodSummary.solvedPct}% solved rate
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-gray-600 truncate">
+              Pending
+            </span>
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#FEF3EB] text-[#B45309] shrink-0">
+              <Clock className="w-4 h-4" />
+            </span>
+          </div>
+          <div className="font-heading text-2xl font-bold text-[#C2410C] tabular-nums mt-2">
+            {periodSummary.pendingCount.toLocaleString()}
+          </div>
+          <div className="text-[11.5px] text-gray-500 mt-1">
+            Awaiting follow-up
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-[#FDBA8C]/80 bg-white p-4 col-span-2 sm:col-span-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-gray-600 truncate">
+              Solved Today
+            </span>
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl brand-gradient text-white shrink-0">
+              <CalendarCheck2 className="w-4 h-4" />
+            </span>
+          </div>
+          <div className="flex items-baseline gap-1.5 mt-2">
+            <span className="font-heading text-2xl font-bold text-[#111827] tabular-nums">
+              {periodSummary.todaySolvedStudentsCount.toLocaleString()}
+            </span>
+            <span className="text-xs font-semibold text-[#C2410C]">
+              student{periodSummary.todaySolvedStudentsCount !== 1 ? 's' : ''}
+            </span>
+          </div>
+          <div className="text-[11.5px] text-gray-500 mt-1">
+            {periodSummary.todaySolvedDoubtsCount} doubt
+            {periodSummary.todaySolvedDoubtsCount !== 1 ? 's' : ''} solved today
+          </div>
+        </div>
+      </section>
+
       <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden">
-        {/* Toolbar */}
-        <div className="p-4 sm:p-5 border-b border-[#E5E7EB] space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
+        {/* Clean, Uncluttered Single-Row Toolbar */}
+        <div className="p-4 sm:p-5 border-b border-[#E5E7EB]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={onOpenTicketDatabase}
-                className="brand-gradient brand-gradient-hover inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold text-white shadow-xs cursor-pointer"
+                className="brand-gradient brand-gradient-hover inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold text-white shadow-xs cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Database className="w-3.5 h-3.5" />
                 <span>Doubt Database</span>
               </button>
 
-              <button
-                type="button"
-                onClick={onToggleExtraFilters}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
-                  showExtraFilters
-                    ? 'border-[#FB7336] bg-[#FFF4EC] text-[#C2410C]'
-                    : 'border-[#E5E7EB] bg-white text-gray-700 hover:bg-gray-50'
-                }`}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Filters</span>
-              </button>
+              <div className="relative w-40 shrink-0">
+                <Phone className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="tel"
+                  value={mobileFilter}
+                  onChange={(e) => {
+                    setMobileFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="Filter by mobile..."
+                  aria-label="Filter by student mobile number"
+                  className="w-full rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-6 py-2 text-xs text-gray-800 placeholder:text-gray-400 focus:border-[#FB7336] focus:outline-none focus:ring-2 focus:ring-[#FB7336]/15 tabular-nums"
+                />
+                {mobileFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileFilter('');
+                      setPage(1);
+                    }}
+                    aria-label="Clear mobile filter"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-gray-400 hover:text-gray-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
 
-              <div className="relative">
+              <div className="relative shrink-0">
+                <select
+                  value={timePeriod}
+                  onChange={(e) => {
+                    setTimePeriod(e.target.value);
+                    setPage(1);
+                  }}
+                  aria-label="Filter by Time Period"
+                  className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
+                >
+                  {TIME_PERIOD_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+
+              <div className="relative shrink-0">
+                <select
+                  value={batchFilter}
+                  onChange={(e) => {
+                    setBatchFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  aria-label="Filter by Batch"
+                  className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
+                >
+                  <option value="ALL">Batch: All Batches</option>
+                  {batchOptions.map((batch) => (
+                    <option key={batch} value={batch}>
+                      Batch: {batch}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+
+              <div className="relative shrink-0">
                 <select
                   value={executiveFilter}
                   onChange={(e) => {
                     onExecutiveFilterChange(e.target.value);
                     setPage(1);
                   }}
-                  aria-label="Filter by Assigned Executive"
-                  className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3.5 pr-8 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer"
+                  aria-label="Filter by Executive"
+                  className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
                 >
-                  <option value="ALL">Assigned Executive: All</option>
-                  <option value="UNASSIGNED">
-                    Assigned Executive: Unassigned
-                  </option>
+                  <option value="ALL">Executive: All</option>
+                  <option value="UNASSIGNED">Executive: Unassigned</option>
                   {executiveTeam.map((exec) => (
                     <option key={exec._id} value={exec._id}>
-                      Assigned Executive: {exec.name}
+                      Executive: {exec.name}
                     </option>
                   ))}
                 </select>
-                <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
 
-              <div className="relative">
+              <div className="relative shrink-0">
                 <select
                   value={statusFilter}
                   onChange={(e) => {
@@ -255,20 +481,31 @@ export default function AllTicketsView({
                     setPage(1);
                   }}
                   aria-label="Filter by Status"
-                  className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3.5 pr-8 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer"
+                  className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
                 >
-                  <option value="ALL">Change Status: All</option>
+                  <option value="ALL">Status: All</option>
                   {FILTER_STATUS_OPTIONS.map((st) => (
                     <option key={st} value={st}>
-                      Change Status: {st}
+                      Status: {st}
                     </option>
                   ))}
                 </select>
-                <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
+
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={resetAll}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[#FDBA8C] bg-[#FFF4EC] hover:bg-[#FEE8D6] px-3 py-2 text-xs font-semibold text-[#C2410C] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Clear</span>
+                </button>
+              )}
             </div>
 
-            <div className="relative w-full sm:w-80">
+            <div className="relative w-48 shrink-0">
               <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -277,73 +514,16 @@ export default function AllTicketsView({
                   setLocalSearch(e.target.value);
                   setPage(1);
                 }}
-                placeholder="Search Doubt ID, student name, mobile, or batch..."
+                placeholder="Search ID, student, or problem..."
                 className="w-full rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-3 py-2 text-xs text-gray-800 placeholder:text-gray-400 focus:border-[#FB7336] focus:outline-none focus:ring-2 focus:ring-[#FB7336]/15"
               />
             </div>
           </div>
-
-          {showExtraFilters && (
-            <div className="flex flex-wrap items-center gap-3 pt-2.5 border-t border-[#E5E7EB]">
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-medium text-gray-500">
-                  Department:
-                </span>
-                <select
-                  value={departmentFilter}
-                  onChange={(e) => {
-                    setDepartmentFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  className="rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-xs text-gray-800"
-                >
-                  <option value="ALL">All Departments</option>
-                  {DEPARTMENTS.map((dept) => (
-                    <option key={dept} value={dept}>
-                      {dept}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-medium text-gray-500">
-                  Response:
-                </span>
-                <select
-                  value={responseFilter}
-                  onChange={(e) => {
-                    setResponseFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  className="rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-xs text-gray-800"
-                >
-                  <option value="ALL">All Responses</option>
-                  {CALL_RESPONSES.map((resp) => (
-                    <option key={resp} value={resp}>
-                      {resp}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {hasFilters && (
-                <button
-                  type="button"
-                  onClick={resetAll}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>Reset</span>
-                </button>
-              )}
-            </div>
-          )}
         </div>
 
-        {/* Full-Width 10-Column Separate-Field Table */}
+        {/* Full-Width 9-Column Table */}
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[1360px]">
+          <table className="w-full text-left border-collapse min-w-[1180px]">
             <thead>
               <tr className="border-b border-[#E5E7EB] bg-gray-50/60">
                 <th className="w-10 px-3.5 py-3.5 text-center">
@@ -362,10 +542,7 @@ export default function AllTicketsView({
                   Student Name
                 </th>
                 <th className="px-3.5 py-3.5 text-left text-[13px] font-semibold text-slate-600 whitespace-nowrap">
-                  Mobile
-                </th>
-                <th className="px-3.5 py-3.5 text-left text-[13px] font-semibold text-slate-600 whitespace-nowrap">
-                  Batch
+                  Mobile / Batch
                 </th>
                 <th className="px-3.5 py-3.5 text-center text-[13px] font-semibold text-slate-600 whitespace-nowrap">
                   Response
@@ -391,7 +568,7 @@ export default function AllTicketsView({
               {paginatedRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={11}
+                    colSpan={10}
                     className="px-6 py-12 text-center text-[14px] text-gray-500"
                   >
                     {tickets.length === 0
@@ -420,6 +597,9 @@ export default function AllTicketsView({
                   const problemText = ticket.description || ticket.subject || '';
                   const solutionText = getTicketSolutionText(ticket);
                   const forwardLabel = getTicketForwardLabel(ticket);
+                  const repeatCount =
+                    mobileCountMap.get(normalizeMobileKey(ticket.studentPhone)) ||
+                    0;
 
                   return (
                     <tr
@@ -442,21 +622,35 @@ export default function AllTicketsView({
                       <td className="px-3.5 py-3.5 align-middle text-left text-[15px] font-semibold text-[#FB7336] whitespace-nowrap">
                         {ticket.ticketCode}
                       </td>
-                      <td className="px-3.5 py-3.5 align-middle text-left text-[15px] font-semibold text-[#111827] whitespace-nowrap">
-                        {ticket.studentName}
+                      <td className="px-3.5 py-3.5 align-middle text-left whitespace-nowrap">
+                        <div className="flex flex-col items-start gap-1">
+                          <span className="text-[15px] font-semibold text-[#111827] leading-snug">
+                            {ticket.studentName}
+                          </span>
+                          {repeatCount > 1 && (
+                            <span
+                              title={`${repeatCount} logged doubts for this student`}
+                              className="inline-flex items-center rounded-full border border-[#FDBA8C]/80 bg-[#FFF4EC] px-2 py-0.5 text-[10.5px] font-semibold text-[#C2410C] leading-tight"
+                            >
+                              Repeat ({repeatCount})
+                            </span>
+                          )}
+                        </div>
                       </td>
-                      <td className="px-3.5 py-3.5 align-middle text-left text-[14px] text-slate-700 whitespace-nowrap tabular-nums">
-                        {ticket.studentPhone || ticket.studentEmail || '—'}
-                      </td>
-                      <td className="px-3.5 py-3.5 align-middle text-left text-[14px] font-medium text-[#111827] whitespace-nowrap">
-                        {getTicketBatchLabel(ticket)}
+                      <td className="px-3.5 py-3.5 align-middle text-left whitespace-nowrap">
+                        <div className="text-[14px] font-medium text-slate-800 tabular-nums leading-snug">
+                          {ticket.studentPhone || ticket.studentEmail || '—'}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 leading-snug">
+                          {getTicketBatchLabel(ticket)}
+                        </div>
                       </td>
                       <td className="px-3.5 py-3.5 align-middle text-center whitespace-nowrap">
                         <span className="inline-flex rounded-full border border-[#E5E7EB] bg-gray-50 px-3 py-1 text-[13px] font-medium text-slate-700">
                           {getTicketResponseLabel(ticket)}
                         </span>
                       </td>
-                      <td className="px-3.5 py-3.5 align-middle text-left min-w-[230px] max-w-[290px]">
+                      <td className="px-3.5 py-3.5 align-middle text-left min-w-[250px] max-w-[330px]">
                         <p
                           title={problemText}
                           className="text-[14px] text-[#111827] leading-snug line-clamp-2"
@@ -464,7 +658,7 @@ export default function AllTicketsView({
                           {problemText}
                         </p>
                       </td>
-                      <td className="px-3.5 py-3.5 align-middle text-left min-w-[230px] max-w-[290px]">
+                      <td className="px-3.5 py-3.5 align-middle text-left min-w-[250px] max-w-[330px]">
                         {solutionText ? (
                           <p
                             title={solutionText}
@@ -524,9 +718,9 @@ export default function AllTicketsView({
                         {isAdmin ? (
                           <div className="space-y-1">
                             {forwardLabel !== 'None' && (
-                              <div className="text-[13px] font-semibold text-[#C2410C]">
-                                {forwardLabel}
-                              </div>
+                              <span className="inline-flex items-center rounded-full border border-[#FDBA8C]/80 bg-[#FFF4EC] px-2.5 py-0.5 text-[12px] font-semibold text-[#C2410C]">
+                                → {forwardLabel}
+                              </span>
                             )}
                             <div className="relative inline-flex items-center">
                               <select
@@ -551,8 +745,8 @@ export default function AllTicketsView({
                             </div>
                           </div>
                         ) : forwardLabel !== 'None' ? (
-                          <span className="font-semibold text-[#C2410C]">
-                            {forwardLabel}
+                          <span className="inline-flex items-center rounded-full border border-[#FDBA8C]/80 bg-[#FFF4EC] px-2.5 py-0.5 text-[12.5px] font-semibold text-[#C2410C]">
+                            → {forwardLabel}
                           </span>
                         ) : ticket.assignedTo ? (
                           <span className="font-medium text-slate-700">

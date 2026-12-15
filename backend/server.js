@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import dns from 'node:dns';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -59,6 +60,42 @@ const corsOptions = {
 
 let dbConnectionPromise = null;
 let legacyIndexesChecked = false;
+let usedPublicDnsFallback = false;
+
+function isSrvDnsError(err) {
+  const msg = String(err?.message || '');
+  const code = String(err?.code || '');
+  return (
+    msg.includes('querySrv') ||
+    code === 'ECONNREFUSED' ||
+    code === 'ESERVFAIL' ||
+    code === 'ETIMEOUT'
+  );
+}
+
+async function connectWithSrvFallback() {
+  try {
+    return await mongoose.connect(MONGODB_URI, {
+      serverSelectionTimeoutMS: 10000,
+    });
+  } catch (err) {
+    if (
+      !usedPublicDnsFallback &&
+      MONGODB_URI.startsWith('mongodb+srv://') &&
+      isSrvDnsError(err)
+    ) {
+      usedPublicDnsFallback = true;
+      console.warn(
+        `MongoDB SRV DNS lookup failed (${err.message}). Retrying with public DNS (8.8.8.8, 1.1.1.1)...`
+      );
+      dns.setServers(['8.8.8.8', '1.1.1.1']);
+      return await mongoose.connect(MONGODB_URI, {
+        serverSelectionTimeoutMS: 10000,
+      });
+    }
+    throw err;
+  }
+}
 
 async function connectToDatabase() {
   if (mongoose.connection.readyState === 1) {
@@ -66,10 +103,7 @@ async function connectToDatabase() {
   }
 
   if (!dbConnectionPromise) {
-    dbConnectionPromise = mongoose
-      .connect(MONGODB_URI, {
-        serverSelectionTimeoutMS: 10000,
-      })
+    dbConnectionPromise = connectWithSrvFallback()
       .then(async (conn) => {
         if (!legacyIndexesChecked) {
           legacyIndexesChecked = true;

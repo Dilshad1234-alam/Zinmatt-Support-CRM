@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   Save,
   Phone,
+  Copy,
+  Check,
   Plus,
   History,
   UserCheck,
@@ -34,10 +36,12 @@ const DRAWER_RESPONSES = [
 export default function TicketDetailDrawer({
   ticket,
   teamMembers = [],
+  repeatCount = 0,
   onClose,
   onUpdateTicket,
   onAddNewForStudent,
   onSelectTicket,
+  onNotify,
 }) {
   const [form, setForm] = useState({
     studentName: '',
@@ -51,6 +55,7 @@ export default function TicketDetailDrawer({
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
   // Full Student Doubt History timeline (matched by mobile number)
   const [historyTickets, setHistoryTickets] = useState([]);
@@ -223,6 +228,35 @@ export default function TicketDetailDrawer({
     });
   };
 
+  const effectiveRepeatCount = Math.max(
+    historyTickets.length,
+    Number(repeatCount) || 0
+  );
+
+  const handleCopySummary = async () => {
+    const summaryText = [
+      `Student Name: ${form.studentName.trim() || ticket.studentName || '—'}`,
+      `Batch: ${form.batch.trim() || getTicketBatchLabel(ticket)}`,
+      `Mobile: ${form.studentPhone.trim() || ticket.studentPhone || '—'}`,
+      `Status: ${form.status || displayHeaderStatus}`,
+      `Problem: ${form.description.trim() || ticket.description || ticket.subject || '—'}`,
+      `Solution: ${form.solutionGiven.trim() || 'Pending'}`,
+    ].join('\n');
+
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      setCopiedSummary(true);
+      window.setTimeout(() => setCopiedSummary(false), 2000);
+      if (onNotify) {
+        onNotify('Student doubt summary copied to clipboard.');
+      }
+    } catch {
+      if (onNotify) {
+        onNotify('Could not copy summary to clipboard.');
+      }
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex justify-end bg-black/25 backdrop-blur-[1px]"
@@ -233,42 +267,81 @@ export default function TicketDetailDrawer({
       <div className="flex-1" onClick={onClose} aria-hidden="true" />
 
       <div className="relative w-full max-w-xl bg-white border-l border-[#E5E7EB] h-[100dvh] max-h-[100dvh] shadow-2xl flex flex-col overflow-hidden">
-        {/* Clean Pinned Header with Call & + New Doubt */}
-        <div className="shrink-0 flex items-center justify-between gap-2 px-6 py-4 border-b border-[#E5E7EB] bg-white">
-          <div className="flex items-center flex-wrap gap-2 min-w-0">
-            <h2 className="font-heading text-lg font-bold text-[#FB7336]">
-              {ticket.ticketCode}
-            </h2>
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${headerStatusStyle.bg} ${headerStatusStyle.text} ${headerStatusStyle.border}`}
-            >
+        {/* Clean Two-Row Pinned Header (wrap-safe on narrow widths) */}
+        <div className="shrink-0 px-6 py-4 border-b border-[#E5E7EB] bg-white space-y-3">
+          {/* Row 1: ID + Status + Repeat Badge + Close */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center flex-wrap gap-2 min-w-0">
+              <h2 className="font-heading text-lg font-bold text-[#FB7336] whitespace-nowrap shrink-0">
+                {ticket.ticketCode}
+              </h2>
               <span
-                className={`h-1.5 w-1.5 rounded-full ${headerStatusStyle.dot}`}
-              />
-              {displayHeaderStatus}
-            </span>
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap shrink-0 ${headerStatusStyle.bg} ${headerStatusStyle.text} ${headerStatusStyle.border}`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${headerStatusStyle.dot}`}
+                />
+                {displayHeaderStatus}
+              </span>
+              {effectiveRepeatCount > 1 && (
+                <span
+                  title={`${effectiveRepeatCount} logged doubts for this student`}
+                  className="inline-flex items-center rounded-full border border-[#FDBA8C]/80 bg-[#FFF4EC] px-2.5 py-0.5 text-[11px] font-semibold text-[#C2410C] whitespace-nowrap shrink-0"
+                >
+                  Repeat ({effectiveRepeatCount})
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition-colors cursor-pointer shrink-0"
+              aria-label="Close drawer"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Row 2: Single-Line Action Toolbar */}
+          <div className="flex items-center flex-wrap gap-1.5">
             {form.studentPhone && (
               <a
                 href={`tel:${form.studentPhone}`}
-                className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white hover:bg-gray-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white hover:bg-gray-50 px-3 py-1.5 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0 transition-colors"
                 title={`Call ${form.studentPhone}`}
               >
-                <Phone className="w-3.5 h-3.5 text-[#FB7336]" />
-                <span className="hidden sm:inline">Call</span>
+                <Phone className="w-3.5 h-3.5 text-[#FB7336] shrink-0" />
+                <span>Call</span>
               </a>
             )}
+
+            <button
+              type="button"
+              onClick={handleCopySummary}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                copiedSummary
+                  ? 'border-emerald-200 bg-[#ECFDF3] text-[#15803D]'
+                  : 'border-[#E5E7EB] bg-white hover:bg-gray-50 text-slate-700'
+              }`}
+              title="Copy plain-text doubt summary"
+            >
+              {copiedSummary ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              )}
+              <span>{copiedSummary ? 'Copied' : 'Copy Summary'}</span>
+            </button>
 
             {onAddNewForStudent && (
               <button
                 type="button"
                 onClick={handleNewDoubtClick}
-                className="inline-flex items-center gap-1 rounded-xl border border-[#FDBA8C] bg-[#FFF4EC] hover:bg-[#FEE8D6] px-2.5 py-1.5 text-xs font-semibold text-[#C2410C] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-xl border border-[#FDBA8C] bg-[#FFF4EC] hover:bg-[#FEE8D6] px-3 py-1.5 text-xs font-semibold text-[#C2410C] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                 title="Add a new doubt for this student"
               >
-                <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                <Plus className="w-3.5 h-3.5 stroke-[2.5] shrink-0" />
                 <span>New Doubt</span>
               </button>
             )}
@@ -278,21 +351,12 @@ export default function TicketDetailDrawer({
                 type="button"
                 disabled={saving}
                 onClick={handleQuickMarkSolved}
-                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50"
               >
-                <CheckCircle2 className="w-3.5 h-3.5" />
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span>Mark as Solved</span>
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition-colors cursor-pointer"
-              aria-label="Close drawer"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
         </div>
 

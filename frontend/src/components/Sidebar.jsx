@@ -26,11 +26,16 @@ const MY_TICKETS_SUBLINKS = [
 ];
 
 const REPORTS_SUBLINKS = [
-  { id: 'employee', label: 'Employee-wise Reports' },
-  { id: 'daily', label: 'Daily Doubt Reports' },
-  { id: 'department', label: 'Department-wise Reports' },
-  { id: 'batch', label: 'Batch-wise Reports' },
-  { id: 'pending', label: 'Pending & Forwarded' },
+  { id: 'employee', label: 'Team' },
+  { id: 'daily', label: 'Daily' },
+  { id: 'department', label: 'Department' },
+  { id: 'batch', label: 'Batch' },
+  { id: 'pending', label: 'Pending / Fwd' },
+];
+
+const TEAM_SUBLINKS = [
+  { id: 'team', label: 'Team' },
+  { id: 'hod', label: 'Admin / HOD' },
 ];
 
 function getInitialOpenGroup(activeView) {
@@ -39,6 +44,7 @@ function getInitialOpenGroup(activeView) {
   }
   if (activeView === 'my-tickets') return 'my-tickets';
   if (activeView === 'reports') return 'reports';
+  if (activeView === 'team') return 'team';
   return null;
 }
 
@@ -175,7 +181,7 @@ export default function Sidebar({
           </button>
         )}
 
-        {/* Executive-first order: My Student Doubts first for Executive */}
+        {/* Executive-first order: Today's Work first for Executive */}
         {!isAdmin && (
           <div>
             <button
@@ -190,7 +196,7 @@ export default function Sidebar({
                   : 'text-[#111827] hover:bg-gray-50'
               }`}
             >
-              <span className="truncate">My Student Doubts</span>
+              <span className="truncate">Today&apos;s Work</span>
               {openGroup === 'my-tickets' ? (
                 <ChevronDown
                   className={`w-4 h-4 shrink-0 ${
@@ -312,81 +318,19 @@ export default function Sidebar({
           )}
         </div>
 
-        {/* My Tickets (Admin position — Collapsible Dropdown) */}
-        {isAdmin && (
-          <div>
-            <button
-              type="button"
-              aria-expanded={openGroup === 'my-tickets'}
-              onClick={() =>
-                handleAccordionToggle('my-tickets', 'my-tickets', 'all')
-              }
-              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-[15px] font-semibold transition-all cursor-pointer ${
-                activeView === 'my-tickets'
-                  ? 'brand-gradient text-white shadow-xs'
-                  : 'text-[#111827] hover:bg-gray-50'
-              }`}
-            >
-              <span className="truncate">My Student Doubts</span>
-              {openGroup === 'my-tickets' ? (
-                <ChevronDown
-                  className={`w-4 h-4 shrink-0 ${
-                    activeView === 'my-tickets'
-                      ? 'text-white'
-                      : 'text-gray-400'
-                  }`}
-                />
-              ) : (
-                <ChevronRight
-                  className={`w-4 h-4 shrink-0 ${
-                    activeView === 'my-tickets'
-                      ? 'text-white'
-                      : 'text-gray-400'
-                  }`}
-                />
-              )}
-            </button>
-
-            {openGroup === 'my-tickets' && (
-              <div className="mt-1 ml-3.5 pl-2.5 border-l border-[#E5E7EB] space-y-0.5">
-                {MY_TICKETS_SUBLINKS.map((item) => {
-                  const isSubActive =
-                    activeView === 'my-tickets' &&
-                    (activeSubSection || 'all') === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() =>
-                        handleSubSelect('my-tickets', 'my-tickets', item.id)
-                      }
-                      className={`w-full text-left px-2.5 py-2 rounded-lg text-[14px] transition-colors flex items-center gap-2 cursor-pointer ${
-                        isSubActive
-                          ? 'bg-[#FFF5EE] text-[#EA580C] font-semibold'
-                          : 'text-gray-700 font-medium hover:bg-gray-50 hover:text-[#111827]'
-                      }`}
-                    >
-                      {isSubActive && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-[#FB7336] shrink-0" />
-                      )}
-                      <span className="truncate">{item.label}</span>
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenCreateModal();
-                    if (onClose) onClose();
-                  }}
-                  className="w-full text-left px-2.5 py-2 rounded-lg text-[14px] font-semibold text-[#EA580C] hover:bg-[#FFF5EE] transition-colors flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4 shrink-0" />
-                  <span>Log Student Doubt</span>
-                </button>
-              </div>
-            )}
-          </div>
+        {/* My Progress (Team Member Only — Direct Single-Click) */}
+        {!isAdmin && (
+          <button
+            type="button"
+            onClick={() => handleDirectSelect('my-progress')}
+            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[15px] font-semibold transition-all cursor-pointer ${
+              activeView === 'my-progress'
+                ? 'brand-gradient text-white shadow-xs'
+                : 'text-[#111827] hover:bg-gray-50'
+            }`}
+          >
+            <span className="truncate">My Progress</span>
+          </button>
         )}
 
         {/* Reports (Admin Only — Collapsible Dropdown) */}
@@ -451,19 +395,64 @@ export default function Sidebar({
           </div>
         )}
 
-        {/* Team (Admin Only — Direct Single-Click) */}
+        {/* Team & HOD (Admin Only — Collapsible Dropdown) */}
         {isAdmin && (
-          <button
-            type="button"
-            onClick={() => handleDirectSelect('team')}
-            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[15px] font-semibold transition-all cursor-pointer ${
-              activeView === 'team'
-                ? 'brand-gradient text-white shadow-xs'
-                : 'text-[#111827] hover:bg-gray-50'
-            }`}
-          >
-            <span className="truncate">Team</span>
-          </button>
+          <div>
+            <button
+              type="button"
+              aria-expanded={openGroup === 'team'}
+              onClick={() => handleAccordionToggle('team', 'team', 'team')}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-[15px] font-semibold transition-all cursor-pointer ${
+                activeView === 'team'
+                  ? 'brand-gradient text-white shadow-xs'
+                  : 'text-[#111827] hover:bg-gray-50'
+              }`}
+            >
+              <span className="truncate">Team &amp; HOD</span>
+              {openGroup === 'team' ? (
+                <ChevronDown
+                  className={`w-4 h-4 shrink-0 ${
+                    activeView === 'team' ? 'text-white' : 'text-gray-400'
+                  }`}
+                />
+              ) : (
+                <ChevronRight
+                  className={`w-4 h-4 shrink-0 ${
+                    activeView === 'team' ? 'text-white' : 'text-gray-400'
+                  }`}
+                />
+              )}
+            </button>
+
+            {openGroup === 'team' && (
+              <div className="mt-1 ml-3.5 pl-2.5 border-l border-[#E5E7EB] space-y-0.5">
+                {TEAM_SUBLINKS.map((item) => {
+                  const isSubActive =
+                    activeView === 'team' &&
+                    (activeSubSection || 'team') === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() =>
+                        handleSubSelect('team', 'team', item.id)
+                      }
+                      className={`w-full text-left px-2.5 py-2 rounded-lg text-[14px] transition-colors flex items-center gap-2 cursor-pointer ${
+                        isSubActive
+                          ? 'bg-[#FFF5EE] text-[#EA580C] font-semibold'
+                          : 'text-gray-700 font-medium hover:bg-gray-50 hover:text-[#111827]'
+                      }`}
+                    >
+                      {isSubActive && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#FB7336] shrink-0" />
+                      )}
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
       </nav>
 

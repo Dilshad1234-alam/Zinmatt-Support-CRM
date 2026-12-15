@@ -55,6 +55,154 @@ export function getTicketForwardLabel(ticket) {
   return 'None';
 }
 
+export function normalizeMobileKey(phone = '') {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length < 10) return '';
+  return digits.slice(-10);
+}
+
+export function matchesMobileQuery(phone = '', query = '') {
+  const rawQ = String(query || '').trim();
+  if (!rawQ) return true;
+  let qDigits = rawQ.replace(/\D/g, '');
+  if (!qDigits) return true;
+  if (qDigits.length > 10 && qDigits.startsWith('91')) {
+    qDigits = qDigits.slice(2);
+  } else if (qDigits.length > 10 && qDigits.startsWith('0')) {
+    qDigits = qDigits.slice(1);
+  }
+  const pDigits = String(phone || '').replace(/\D/g, '');
+  if (!pDigits) return false;
+  const pLast10 = pDigits.length >= 10 ? pDigits.slice(-10) : pDigits;
+  return pDigits.includes(qDigits) || pLast10.includes(qDigits);
+}
+
+export function buildMobileCountMap(tickets = []) {
+  const map = new Map();
+  tickets.forEach((t) => {
+    const key = normalizeMobileKey(t?.studentPhone);
+    if (!key) return;
+    map.set(key, (map.get(key) || 0) + 1);
+  });
+  return map;
+}
+
+export function countUniqueStudents(tickets = []) {
+  const keys = new Set();
+  tickets.forEach((t) => {
+    const mobileKey = normalizeMobileKey(t?.studentPhone);
+    if (mobileKey) {
+      keys.add(`m:${mobileKey}`);
+      return;
+    }
+    const nameKey = String(t?.studentName || '')
+      .trim()
+      .toLowerCase();
+    if (nameKey) {
+      keys.add(`n:${nameKey}`);
+    }
+  });
+  return keys.size;
+}
+
+export function getUniqueBatches(tickets = []) {
+  const set = new Set();
+  tickets.forEach((t) => {
+    const label = getTicketBatchLabel(t);
+    if (label && label !== '—') {
+      set.add(label);
+    }
+  });
+  return Array.from(set).sort((a, b) => a.localeCompare(b));
+}
+
+export const TIME_PERIOD_OPTIONS = [
+  { value: 'ALL', label: 'Time: All Time' },
+  { value: 'DAY', label: 'Time: Day' },
+  { value: 'WEEK', label: 'Time: Week' },
+  { value: 'MONTH', label: 'Time: Month' },
+  { value: 'YEAR', label: 'Time: Year' },
+];
+
+function getISTCalendarParts(dateInput) {
+  const d = new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return null;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    weekday: 'short',
+  }).formatToParts(d);
+  const byType = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return {
+    year: Number(byType.year),
+    month: Number(byType.month),
+    day: Number(byType.day),
+    weekday: byType.weekday,
+  };
+}
+
+export function matchesTimePeriodIST(ticket, period = 'ALL', now = new Date()) {
+  if (!period || period === 'ALL') return true;
+  const rawDate = ticket?.createdAt || ticket?.loggedAt || ticket?.updatedAt;
+  if (!rawDate) return false;
+
+  const target = getISTCalendarParts(rawDate);
+  const current = getISTCalendarParts(now);
+  if (!target || !current) return false;
+
+  if (period === 'DAY') {
+    return (
+      target.year === current.year &&
+      target.month === current.month &&
+      target.day === current.day
+    );
+  }
+
+  if (period === 'MONTH') {
+    return target.year === current.year && target.month === current.month;
+  }
+
+  if (period === 'YEAR') {
+    return target.year === current.year;
+  }
+
+  if (period === 'WEEK') {
+    const weekdayOffset = {
+      Mon: 0,
+      Tue: 1,
+      Wed: 2,
+      Thu: 3,
+      Fri: 4,
+      Sat: 5,
+      Sun: 6,
+    };
+    const offset = weekdayOffset[current.weekday] ?? 0;
+    const currentDayUTC = Date.UTC(current.year, current.month - 1, current.day);
+    const weekStartUTC = currentDayUTC - offset * 86400000;
+    const weekEndUTC = weekStartUTC + 6 * 86400000;
+    const targetDayUTC = Date.UTC(target.year, target.month - 1, target.day);
+    return targetDayUTC >= weekStartUTC && targetDayUTC <= weekEndUTC;
+  }
+
+  return true;
+}
+
+export function isSolvedTodayIST(ticket, now = new Date()) {
+  if (!ticket || !isSolvedStatus(ticket.status)) return false;
+  const rawDate = ticket.resolvedAt || ticket.updatedAt || ticket.createdAt;
+  if (!rawDate) return false;
+  const target = getISTCalendarParts(rawDate);
+  const current = getISTCalendarParts(now);
+  if (!target || !current) return false;
+  return (
+    target.year === current.year &&
+    target.month === current.month &&
+    target.day === current.day
+  );
+}
+
 export const BATCHES = [
   ...Array.from(
     { length: 30 },

@@ -47,7 +47,9 @@ function canModifyTicket(ticket, user) {
   const isCreator =
     ticket.createdBy && String(ticket.createdBy) === uid;
   const isSameDept =
-    Boolean(user.department) && ticket.department === user.department;
+    Boolean(user.department) &&
+    (ticket.department === user.department ||
+      ticket.forwardedTo === user.department);
   return Boolean(isAssignee || isCreator || isSameDept);
 }
 
@@ -159,13 +161,18 @@ router.get('/my', protect, async (req, res) => {
   }
 });
 
-// GET /api/tickets/department — Unassigned doubts matching the executive's department
+// GET /api/tickets/department — Unassigned or forwarded doubts matching the executive's department
 router.get('/department', protect, async (req, res) => {
   try {
-    const filter = { assignedTo: null };
-    if (req.user.role !== 'ADMIN') {
-      filter.department = req.user.department;
-    }
+    const filter =
+      req.user.role === 'ADMIN'
+        ? { assignedTo: null }
+        : {
+            $or: [
+              { department: req.user.department, assignedTo: null },
+              { forwardedTo: req.user.department },
+            ],
+          };
 
     const tickets = await Ticket.find(filter)
       .populate(POPULATE_ASSIGNEE)

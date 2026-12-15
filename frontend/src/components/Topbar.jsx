@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Menu,
   Plus,
-  SlidersHorizontal,
   Bell,
   Settings,
   AlertCircle,
@@ -27,15 +26,19 @@ const VIEW_META = {
     title: 'Student Doubts Database',
   },
   'my-tickets': {
-    breadcrumb: 'My Student Doubts',
-    title: 'My Student Doubts',
+    breadcrumb: "Today's Work",
+    title: "Today's Work",
+  },
+  'my-progress': {
+    breadcrumb: 'My Progress',
+    title: 'My Progress',
   },
   reports: {
     breadcrumb: 'Reports',
     title: 'Reports',
   },
   team: {
-    breadcrumb: 'Team',
+    breadcrumb: 'Team & HOD > Team',
     title: 'Team Management & Work Monitor',
   },
   'hod-hierarchy': {
@@ -46,6 +49,8 @@ const VIEW_META = {
 
 export default function Topbar({
   activeView,
+  activeSubSection = '',
+  viewingMember = null,
   currentUser,
   teamMembers = [],
   tickets = [],
@@ -54,7 +59,6 @@ export default function Topbar({
   onOpenMobileMenu,
   onOpenCreateModal,
   onOpenSettings,
-  onToggleFilter,
   onNavigate,
   onSelectTicket,
   onLogout,
@@ -80,8 +84,23 @@ export default function Topbar({
   const isAdmin = currentUser?.role === 'ADMIN';
   const baseMeta = VIEW_META[activeView] || VIEW_META.overview;
   const meta =
-    !isAdmin && activeView === 'my-tickets'
-      ? { breadcrumb: 'My Student Doubts', title: 'My Student Doubts' }
+    activeView === 'my-progress' && viewingMember
+      ? {
+          breadcrumb: `Team & HOD > ${viewingMember.name} — My Progress`,
+          title: `${viewingMember.name} — My Progress`,
+        }
+      : activeView === 'my-tickets' && viewingMember
+      ? {
+          breadcrumb: `Team & HOD > ${viewingMember.name} — Today's Work`,
+          title: `${viewingMember.name} — Today's Work`,
+        }
+      : activeView === 'team' && activeSubSection === 'hod'
+      ? {
+          breadcrumb: 'Team & HOD > Admin / HOD',
+          title: 'Admin / HOD Accounts',
+        }
+      : !isAdmin && activeView === 'my-tickets'
+      ? { breadcrumb: "Today's Work", title: "Today's Work" }
       : baseMeta;
   const activeMembers = [];
   const seenKeys = new Set();
@@ -183,16 +202,6 @@ export default function Topbar({
               <span className="sm:hidden">Log Doubt</span>
             </button>
           )}
-
-          {/* Filter Button */}
-          <button
-            type="button"
-            onClick={onToggleFilter}
-            className="hidden md:inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 transition-colors cursor-pointer"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-gray-500" />
-            <span>Filter</span>
-          </button>
 
           {/* Refresh */}
           <button

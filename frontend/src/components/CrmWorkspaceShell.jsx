@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
+import {
+  buildMobileCountMap,
+  normalizeMobileKey,
+} from '../data/constants';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
 import TicketDetailDrawer from './TicketDetailDrawer';
@@ -12,23 +17,101 @@ import OverviewDashboard from '../pages/OverviewDashboard';
 import AllTicketsView from '../pages/AllTicketsView';
 import TicketDatabaseView from '../pages/TicketDatabaseView';
 import MyTicketsView from '../pages/MyTicketsView';
+import MyProgressView from '../pages/MyProgressView';
 import ReportsView from '../pages/ReportsView';
 import HodHierarchyView from '../pages/HodHierarchyView';
+
+const ADMIN_ALLOWED_VIEWS = new Set([
+  'overview',
+  'all-tickets',
+  'ticket-database',
+  'reports',
+  'team',
+  'hod-hierarchy',
+  'my-tickets',
+  'my-progress',
+]);
+
+const EXEC_ALLOWED_VIEWS = new Set([
+  'my-tickets',
+  'my-progress',
+  'all-tickets',
+  'ticket-database',
+]);
+
+function readInitialNavState({
+  searchParams,
+  storageKey,
+  isAdmin,
+  defaultView,
+  defaultSub,
+}) {
+  let view = searchParams.get('view') || '';
+  let sub = searchParams.get('sub') || '';
+  let memberId = searchParams.get('member') || '';
+
+  if (!view && storageKey) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
+      if (saved && typeof saved === 'object') {
+        view = saved.view || '';
+        sub = saved.sub || '';
+        memberId = saved.memberId || '';
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  const allowed = isAdmin ? ADMIN_ALLOWED_VIEWS : EXEC_ALLOWED_VIEWS;
+  if (!view || !allowed.has(view)) {
+    return { view: defaultView, sub: defaultSub, memberId: '' };
+  }
+  if (
+    isAdmin &&
+    (view === 'my-tickets' || view === 'my-progress') &&
+    !memberId
+  ) {
+    return { view: 'overview', sub: '', memberId: '' };
+  }
+  if (!isAdmin) {
+    memberId = '';
+  }
+  return { view, sub, memberId };
+}
 
 export default function CrmWorkspaceShell({
   initialView = 'overview',
   initialSubSection = '',
 }) {
   const { user, logout, updateProfile } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const isAdmin = user?.role === 'ADMIN';
+  const navStorageKey = `zinmatt_active_nav_${user?._id || user?.id || (isAdmin ? 'admin' : 'exec')}`;
 
-  const resolvedInitialView =
+  const defaultView =
     !isAdmin && initialView === 'overview' ? 'my-tickets' : initialView;
-  const resolvedInitialSub =
+  const defaultSub =
     !isAdmin && initialView === 'overview' ? 'all' : initialSubSection;
 
-  const [activeView, setActiveView] = useState(resolvedInitialView);
-  const [activeSubSection, setActiveSubSection] = useState(resolvedInitialSub);
+  const initialNav = useMemo(
+    () =>
+      readInitialNavState({
+        searchParams,
+        storageKey: navStorageKey,
+        isAdmin,
+        defaultView,
+        defaultSub,
+      }),
+    // Only compute once on mount for the current user session
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  const [activeView, setActiveView] = useState(initialNav.view);
+  const [activeSubSection, setActiveSubSection] = useState(initialNav.sub);
+  const [portalMemberId, setPortalMemberId] = useState(initialNav.memberId);
+  const [cachedPortalMember, setCachedPortalMember] = useState(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Live MongoDB state
@@ -51,6 +134,68 @@ export default function CrmWorkspaceShell({
   const [inspectedMember, setInspectedMember] = useState(null);
   const [inspectedTickets, setInspectedTickets] = useState([]);
   const [toastMessage, setToastMessage] = useState('');
+
+  // Persist current view, sub-section, and member portal preview across page refreshes
+  useEffect(() => {
+    const isMemberPreviewView =
+      activeView === 'my-tickets' || activeView === 'my-progress';
+    const nextParams = new URLSearchParams();
+    if (activeView) nextParams.set('view', activeView);
+    if (activeSubSection) nextParams.set('sub', activeSubSection);
+    if (isAdmin && isMemberPreviewView && portalMemberId) {
+      nextParams.set('member', portalMemberId);
+    }
+
+    if (nextParams.toString() !== searchParams.toString()) {
+      setSearchParams(nextParams, { replace: true });
+    }
+
+    try {
+      sessionStorage.setItem(
+        navStorageKey,
+        JSON.stringify({
+          view: activeView,
+          sub: activeSubSection,
+          memberId: isAdmin && isMemberPreviewView ? portalMemberId : '',
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [
+    activeView,
+    activeSubSection,
+    portalMemberId,
+    isAdmin,
+    navStorageKey,
+    searchParams,
+    setSearchParams,
+  ]);
+
+  const portalMember = useMemo(() => {
+    if (!isAdmin || !portalMemberId) return null;
+    const found = users.find(
+      (u) => String(u._id || u.id) === String(portalMemberId)
+    );
+    if (found) return found;
+    if (
+      cachedPortalMember &&
+      String(cachedPortalMember._id || cachedPortalMember.id) ===
+        String(portalMemberId)
+    ) {
+      return cachedPortalMember;
+    }
+    return null;
+  }, [isAdmin, portalMemberId, users, cachedPortalMember]);
+
+  const handleLogout = () => {
+    try {
+      sessionStorage.removeItem(navStorageKey);
+    } catch {
+      // ignore
+    }
+    logout();
+  };
 
   const showToast = (msg) => {
     setToastMessage(msg);
@@ -111,6 +256,12 @@ export default function CrmWorkspaceShell({
     [tickets, selectedTicketId]
   );
 
+  const mobileCountMap = useMemo(() => buildMobileCountMap(tickets), [tickets]);
+
+  const selectedTicketRepeatCount = selectedTicket
+    ? mobileCountMap.get(normalizeMobileKey(selectedTicket.studentPhone)) || 0
+    : 0;
+
   const handleNavigate = (view, subSection = '') => {
     if (
       !isAdmin &&
@@ -122,6 +273,19 @@ export default function CrmWorkspaceShell({
       setActiveView('my-tickets');
       setActiveSubSection('all');
       return;
+    }
+    if (
+      isAdmin &&
+      (view === 'my-tickets' || view === 'my-progress') &&
+      !portalMemberId
+    ) {
+      setActiveView('overview');
+      setActiveSubSection('');
+      return;
+    }
+    if (view !== 'my-tickets' && view !== 'my-progress') {
+      setPortalMemberId('');
+      setCachedPortalMember(null);
     }
     setActiveView(view);
     setActiveSubSection(subSection);
@@ -291,15 +455,38 @@ export default function CrmWorkspaceShell({
     }
   };
 
+  const handleOpenMemberPortal = (member) => {
+    if (!isAdmin || !member) return;
+    const id = String(member._id || member.id || '');
+    setPortalMemberId(id);
+    setCachedPortalMember(member);
+    setActiveView('my-tickets');
+    setActiveSubSection('all');
+  };
+
+  const handleExitMemberPortal = () => {
+    setPortalMemberId('');
+    setCachedPortalMember(null);
+    setActiveView('team');
+    setActiveSubSection('team');
+  };
+
+  const hasMemberPreview = isAdmin && Boolean(portalMemberId);
   const effectiveView =
-    !isAdmin && activeView === 'overview' ? 'my-tickets' : activeView;
+    !isAdmin && activeView === 'overview'
+      ? 'my-tickets'
+      : isAdmin &&
+        (activeView === 'my-tickets' || activeView === 'my-progress') &&
+        !hasMemberPreview
+      ? 'overview'
+      : activeView;
 
   return (
     <div className="min-h-screen bg-white text-[#111827] flex">
       {/* Persistent Left Sidebar */}
       <Sidebar
-        activeView={effectiveView}
-        activeSubSection={activeSubSection}
+        activeView={hasMemberPreview ? 'team' : effectiveView}
+        activeSubSection={hasMemberPreview ? 'team' : activeSubSection}
         isAdmin={isAdmin}
         currentUser={user}
         searchQuery={globalSearch}
@@ -307,7 +494,7 @@ export default function CrmWorkspaceShell({
         onNavigate={handleNavigate}
         onOpenCreateModal={openCreateModalFresh}
         onOpenSettings={() => setIsSettingsOpen(true)}
-        onLogout={logout}
+        onLogout={handleLogout}
         isOpen={mobileMenuOpen}
         onClose={() => setMobileMenuOpen(false)}
       />
@@ -316,6 +503,8 @@ export default function CrmWorkspaceShell({
       <div className="flex-1 min-w-0 flex flex-col bg-white">
         <Topbar
           activeView={effectiveView}
+          activeSubSection={activeSubSection}
+          viewingMember={portalMember}
           currentUser={user}
           teamMembers={users.filter((u) => u.isActive !== false)}
           tickets={tickets}
@@ -327,13 +516,14 @@ export default function CrmWorkspaceShell({
           onToggleFilter={handleTopbarFilter}
           onNavigate={handleNavigate}
           onSelectTicket={(id) => setSelectedTicketId(id)}
-          onLogout={logout}
+          onLogout={handleLogout}
         />
 
         <main className="flex-1 px-2.5 sm:px-3 py-4 w-full">
           {effectiveView === 'overview' && isAdmin && (
             <OverviewDashboard
               tickets={tickets}
+              teamMembers={users}
               currentUser={user}
               globalSearch={globalSearch}
               onManageTicket={(id) => setSelectedTicketId(id)}
@@ -379,12 +569,36 @@ export default function CrmWorkspaceShell({
             <MyTicketsView
               tickets={tickets}
               currentUser={user}
+              viewingMember={portalMember}
+              onExitMemberPortal={handleExitMemberPortal}
+              onOpenMemberProgress={() => {
+                setActiveView('my-progress');
+                setActiveSubSection('');
+              }}
               activeTab={activeSubSection || 'all'}
               onChangeTab={(tab) => setActiveSubSection(tab)}
               globalSearch={globalSearch}
               onOpenCreateModal={openCreateModalFresh}
               onSelectTicket={(id) => setSelectedTicketId(id)}
-              onOpenFullQueue={() => handleNavigate('all-tickets', 'all')}
+              onOpenFullQueue={() => {
+                setPortalMemberId('');
+                setCachedPortalMember(null);
+                handleNavigate('all-tickets', 'all');
+              }}
+            />
+          )}
+
+          {effectiveView === 'my-progress' && (
+            <MyProgressView
+              tickets={tickets}
+              currentUser={user}
+              viewingMember={portalMember}
+              onExitMemberPortal={handleExitMemberPortal}
+              onOpenTodaysWork={() => {
+                setActiveView('my-tickets');
+                setActiveSubSection('all');
+              }}
+              onSelectTicket={(id) => setSelectedTicketId(id)}
             />
           )}
 
@@ -402,11 +616,13 @@ export default function CrmWorkspaceShell({
             <TeamManagementView
               users={users}
               admins={admins}
+              activeSubTab={activeSubSection === 'hod' ? 'hod' : 'team'}
               currentAdminId={user?._id || user?.id}
               onCreateMember={handleCreateTeamMember}
               onUpdateUser={handleUpdateUser}
               onResetPassword={handleResetMemberPassword}
               onManageTicket={(id) => setSelectedTicketId(id)}
+              onOpenMemberPortal={handleOpenMemberPortal}
             />
           )}
 
@@ -433,10 +649,12 @@ export default function CrmWorkspaceShell({
       <TicketDetailDrawer
         ticket={selectedTicket}
         teamMembers={users}
+        repeatCount={selectedTicketRepeatCount}
         onClose={() => setSelectedTicketId(null)}
         onUpdateTicket={handleUpdateTicket}
         onAddNewForStudent={handleAddNewForStudent}
         onSelectTicket={(id) => setSelectedTicketId(id)}
+        onNotify={showToast}
       />
 
       {/* Create New Ticket / Log Student Doubt Modal */}

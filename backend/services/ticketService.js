@@ -2,15 +2,23 @@ export function isSolvedStatus(status) {
   return status === 'Solved' || status === 'Resolved';
 }
 
+function getISTDateKey(dateInput = new Date()) {
+  if (!dateInput) return '';
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(dateInput));
+  } catch {
+    return '';
+  }
+}
+
 export function isSameDay(dateA, dateB = new Date()) {
   if (!dateA) return false;
-  const a = new Date(dateA);
-  const b = new Date(dateB);
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
+  return getISTDateKey(dateA) === getISTDateKey(dateB);
 }
 
 export function getResolutionMinutes(ticket) {
@@ -36,21 +44,48 @@ export function computeUserMetrics(tickets, userId) {
   const assigned = tickets.filter(
     (t) => t.assignedTo && String(t.assignedTo._id || t.assignedTo) === uid
   );
-  const resolved = assigned.filter((t) => isSolvedStatus(t.status));
+  const loggedTickets = tickets.filter((t) => {
+    const isAssigned =
+      t.assignedTo && String(t.assignedTo._id || t.assignedTo) === uid;
+    const isCreator =
+      t.createdBy && String(t.createdBy._id || t.createdBy) === uid;
+    return isAssigned || isCreator;
+  });
+
+  const resolved = loggedTickets.filter((t) => isSolvedStatus(t.status));
+  const loggedTodayTickets = loggedTickets.filter((t) =>
+    isSameDay(t.createdAt)
+  );
   const solvedToday = resolved.filter((t) =>
-    isSameDay(t.resolvedAt || t.updatedAt)
+    isSameDay(t.resolvedAt || t.updatedAt || t.createdAt)
   ).length;
-  const pendingDoubts = assigned.filter(
-    (t) =>
-      t.status === 'Not solved' ||
-      t.status === 'Other Department' ||
-      t.status === 'Pending' ||
-      t.status === 'Open'
+  const pendingDoubts = loggedTickets.filter(
+    (t) => !isSolvedStatus(t.status)
   ).length;
-  const inProgressCount = assigned.filter(
+  const pendingToday = loggedTodayTickets.filter(
+    (t) => !isSolvedStatus(t.status)
+  ).length;
+  const inProgressCount = loggedTickets.filter(
     (t) => t.status === 'In Progress'
   ).length;
-  const overdueCount = assigned.filter((t) => t.status === 'Overdue').length;
+  const overdueCount = loggedTickets.filter(
+    (t) => t.status === 'Overdue'
+  ).length;
+
+  const isYesResponse = (t) =>
+    String(t.callResponse || 'Yes').trim().toLowerCase() === 'yes';
+
+  const yesTotal = loggedTickets.filter(isYesResponse).length;
+  const responseRate =
+    loggedTickets.length > 0
+      ? Math.round((yesTotal / loggedTickets.length) * 100)
+      : 0;
+
+  const yesToday = loggedTodayTickets.filter(isYesResponse).length;
+  const responseRateToday =
+    loggedTodayTickets.length > 0
+      ? Math.round((yesToday / loggedTodayTickets.length) * 100)
+      : 0;
 
   const avgMinutes =
     resolved.length > 0
@@ -87,14 +122,19 @@ export function computeUserMetrics(tickets, userId) {
   return {
     totalAssigned: assigned.length,
     assignedCount: assigned.length,
+    loggedCount: loggedTickets.length,
+    loggedTodayCount: loggedTodayTickets.length,
     resolvedTotal: resolved.length,
     solvedCount: resolved.length,
     solvedToday,
     solvedTodayCount: solvedToday,
     pendingDoubts,
     pendingCount: pendingDoubts,
+    pendingTodayCount: pendingToday,
     inProgressCount,
     overdueCount,
+    responseRate,
+    responseRateToday,
     avgResolutionMinutes: avgMinutes,
     avgResolutionLabel: avgLabel,
     avgResolutionTime: avgLabel,
