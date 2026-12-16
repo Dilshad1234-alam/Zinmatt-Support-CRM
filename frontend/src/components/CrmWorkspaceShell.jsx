@@ -19,7 +19,6 @@ import TicketDatabaseView from '../pages/TicketDatabaseView';
 import MyTicketsView from '../pages/MyTicketsView';
 import MyProgressView from '../pages/MyProgressView';
 import ReportsView from '../pages/ReportsView';
-import HodHierarchyView from '../pages/HodHierarchyView';
 
 const ADMIN_ALLOWED_VIEWS = new Set([
   'overview',
@@ -27,7 +26,6 @@ const ADMIN_ALLOWED_VIEWS = new Set([
   'ticket-database',
   'reports',
   'team',
-  'hod-hierarchy',
   'my-tickets',
   'my-progress',
 ]);
@@ -61,6 +59,11 @@ function readInitialNavState({
     } catch {
       // ignore storage errors
     }
+  }
+
+  if (view === 'hod-hierarchy') {
+    view = 'team';
+    sub = sub === 'hod' ? 'hod' : 'team';
   }
 
   const allowed = isAdmin ? ADMIN_ALLOWED_VIEWS : EXEC_ALLOWED_VIEWS;
@@ -121,24 +124,24 @@ export default function CrmWorkspaceShell({
   const [loading, setLoading] = useState(true);
 
   // Shared UI filters
-  const [globalSearch, setGlobalSearch] = useState('');
   const [allTicketsExecFilter, setAllTicketsExecFilter] = useState('ALL');
   const [showAllTicketsExtraFilters, setShowAllTicketsExtraFilters] =
     useState(false);
 
-  // Drawer, Modal, Settings, Admin Queue Inspector, Toast
+  // Drawer, Modal, Settings, Toast
   const [selectedTicketId, setSelectedTicketId] = useState(null);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [prefillStudent, setPrefillStudent] = useState(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [inspectedMember, setInspectedMember] = useState(null);
-  const [inspectedTickets, setInspectedTickets] = useState([]);
   const [toastMessage, setToastMessage] = useState('');
 
   // Persist current view, sub-section, and member portal preview across page refreshes
   useEffect(() => {
     const isMemberPreviewView =
-      activeView === 'my-tickets' || activeView === 'my-progress';
+      activeView === 'my-tickets' ||
+      activeView === 'my-progress' ||
+      activeView === 'all-tickets' ||
+      activeView === 'ticket-database';
     const nextParams = new URLSearchParams();
     if (activeView) nextParams.set('view', activeView);
     if (activeSubSection) nextParams.set('sub', activeSubSection);
@@ -218,20 +221,12 @@ export default function CrmWorkspaceShell({
         setUsers(usersRes.users || []);
         setAdmins(usersRes.admins || []);
       } else {
-        // EXECUTIVE: strictly scoped to own assigned doubts + unassigned doubts in own department
-        const [myRes, deptRes, execRes] = await Promise.all([
+        // EXECUTIVE: strictly scoped to own student doubts only (never mixing other executives' doubts)
+        const [myRes, execRes] = await Promise.all([
           api.getMyTickets(),
-          api.getDepartmentQueue(),
           api.getExecutives().catch(() => ({ executives: [] })),
         ]);
-        const myList = myRes.tickets || [];
-        const deptList = deptRes.tickets || [];
-        const seen = new Set(myList.map((t) => t._id));
-        const merged = [
-          ...myList,
-          ...deptList.filter((t) => !seen.has(t._id)),
-        ];
-        setTickets(merged);
+        setTickets(myRes.tickets || []);
         setUsers(
           execRes?.executives?.length
             ? execRes.executives
@@ -262,13 +257,18 @@ export default function CrmWorkspaceShell({
     ? mobileCountMap.get(normalizeMobileKey(selectedTicket.studentPhone)) || 0
     : 0;
 
-  const handleNavigate = (view, subSection = '') => {
+  const handleNavigate = (rawView, rawSubSection = '') => {
+    const view = rawView === 'hod-hierarchy' ? 'team' : rawView;
+    const subSection =
+      rawView === 'hod-hierarchy'
+        ? rawSubSection === 'hod'
+          ? 'hod'
+          : 'team'
+        : rawSubSection;
+
     if (
       !isAdmin &&
-      (view === 'overview' ||
-        view === 'reports' ||
-        view === 'team' ||
-        view === 'hod-hierarchy')
+      (view === 'overview' || view === 'reports' || view === 'team')
     ) {
       setActiveView('my-tickets');
       setActiveSubSection('all');
@@ -301,17 +301,6 @@ export default function CrmWorkspaceShell({
       }
     } else if (view !== 'ticket-database') {
       setShowAllTicketsExtraFilters(false);
-    }
-  };
-
-  const handleGlobalSearch = (val) => {
-    setGlobalSearch(val);
-    if (
-      val.trim() &&
-      (activeView === 'reports' || activeView === 'hod-hierarchy')
-    ) {
-      setActiveView('all-tickets');
-      setActiveSubSection('');
     }
   };
 
@@ -358,10 +347,6 @@ export default function CrmWorkspaceShell({
     try {
       await api.assignTicket(ticketId, targetUserId);
       await fetchData();
-      if (inspectedMember) {
-        const res = await api.getAdminUserTickets(inspectedMember._id);
-        setInspectedTickets(res.tickets || []);
-      }
       showToast('Executive assignment updated.');
     } catch (err) {
       showToast(err.message || 'Could not assign ticket.');
@@ -371,10 +356,6 @@ export default function CrmWorkspaceShell({
   const handleUpdateTicket = async (ticketId, payload) => {
     await api.updateTicket(ticketId, payload);
     await fetchData();
-    if (inspectedMember) {
-      const res = await api.getAdminUserTickets(inspectedMember._id);
-      setInspectedTickets(res.tickets || []);
-    }
     showToast('Student doubt updated successfully.');
   };
 
@@ -382,10 +363,6 @@ export default function CrmWorkspaceShell({
     try {
       await api.updateTicketStatus(ticketId, nextStatus);
       await fetchData();
-      if (inspectedMember) {
-        const res = await api.getAdminUserTickets(inspectedMember._id);
-        setInspectedTickets(res.tickets || []);
-      }
       showToast(`Ticket marked as ${nextStatus}.`);
     } catch (err) {
       showToast(err.message || 'Could not update ticket status.');
@@ -399,12 +376,35 @@ export default function CrmWorkspaceShell({
       );
       await fetchData();
       showToast(
-        `Updated ${ticketIds.length} ticket${
+        `Updated ${ticketIds.length} student doubt${
           ticketIds.length > 1 ? 's' : ''
         } to ${nextStatus}.`
       );
     } catch (err) {
       showToast(err.message || 'Bulk update partially failed.');
+    }
+  };
+
+  const handleBulkMarkSolved = async (ticketIds) => {
+    await handleBulkStatusChange(ticketIds, 'Solved');
+  };
+
+  const handleBulkDelete = async (ticketIds) => {
+    try {
+      const res = await api.bulkDeleteTickets(ticketIds);
+      if (
+        selectedTicketId &&
+        (res.deletedIds || []).includes(String(selectedTicketId))
+      ) {
+        setSelectedTicketId(null);
+      }
+      await fetchData();
+      const count = res.deletedCount ?? ticketIds.length;
+      showToast(
+        `Deleted ${count} student doubt${count !== 1 ? 's' : ''}.`
+      );
+    } catch (err) {
+      showToast(err.message || 'Could not delete selected student doubts.');
     }
   };
 
@@ -444,17 +444,6 @@ export default function CrmWorkspaceShell({
     }
   };
 
-  const handleInspectUserQueue = async (userId) => {
-    if (!isAdmin) return;
-    try {
-      const res = await api.getAdminUserTickets(userId);
-      setInspectedMember(res.user);
-      setInspectedTickets(res.tickets || []);
-    } catch (err) {
-      showToast(err.message || 'Could not load member queue.');
-    }
-  };
-
   const handleOpenMemberPortal = (member) => {
     if (!isAdmin || !member) return;
     const id = String(member._id || member.id || '');
@@ -489,8 +478,6 @@ export default function CrmWorkspaceShell({
         activeSubSection={hasMemberPreview ? 'team' : activeSubSection}
         isAdmin={isAdmin}
         currentUser={user}
-        searchQuery={globalSearch}
-        onSearchChange={handleGlobalSearch}
         onNavigate={handleNavigate}
         onOpenCreateModal={openCreateModalFresh}
         onOpenSettings={() => setIsSettingsOpen(true)}
@@ -525,9 +512,11 @@ export default function CrmWorkspaceShell({
               tickets={tickets}
               teamMembers={users}
               currentUser={user}
-              globalSearch={globalSearch}
+              globalSearch=""
               onManageTicket={(id) => setSelectedTicketId(id)}
               onClaimTicket={handleClaimTicket}
+              onBulkMarkSolved={handleBulkMarkSolved}
+              onBulkDelete={handleBulkDelete}
             />
           )}
 
@@ -536,22 +525,27 @@ export default function CrmWorkspaceShell({
               tickets={tickets}
               teamMembers={users}
               currentUser={user}
+              viewingMember={portalMember}
+              onExitMemberPortal={handleExitMemberPortal}
               activeFilterTab={activeSubSection || 'all'}
               onChangeFilterTab={(tab) => setActiveSubSection(tab)}
-              globalSearch={globalSearch}
+              globalSearch=""
               executiveFilter={allTicketsExecFilter}
               onExecutiveFilterChange={setAllTicketsExecFilter}
               showExtraFilters={showAllTicketsExtraFilters}
               onToggleExtraFilters={() =>
                 setShowAllTicketsExtraFilters((prev) => !prev)
               }
-              onOpenTicketDatabase={() =>
-                handleNavigate('ticket-database', 'ticket-database')
-              }
+              onOpenTicketDatabase={() => {
+                setActiveView('ticket-database');
+                setActiveSubSection('ticket-database');
+              }}
               onReassignTicket={handleReassignTicket}
               onChangeStatus={handleChangeStatus}
               onClaimTicket={handleClaimTicket}
               onManageTicket={(id) => setSelectedTicketId(id)}
+              onBulkMarkSolved={handleBulkMarkSolved}
+              onBulkDelete={handleBulkDelete}
             />
           )}
 
@@ -559,8 +553,13 @@ export default function CrmWorkspaceShell({
             <TicketDatabaseView
               tickets={tickets}
               teamMembers={users}
-              globalSearch={globalSearch}
+              currentUser={user}
+              viewingMember={portalMember}
+              onExitMemberPortal={handleExitMemberPortal}
+              globalSearch=""
               onBulkStatusChange={handleBulkStatusChange}
+              onBulkMarkSolved={handleBulkMarkSolved}
+              onBulkDelete={handleBulkDelete}
               onManageTicket={(id) => setSelectedTicketId(id)}
             />
           )}
@@ -577,13 +576,14 @@ export default function CrmWorkspaceShell({
               }}
               activeTab={activeSubSection || 'all'}
               onChangeTab={(tab) => setActiveSubSection(tab)}
-              globalSearch={globalSearch}
+              globalSearch=""
               onOpenCreateModal={openCreateModalFresh}
               onSelectTicket={(id) => setSelectedTicketId(id)}
+              onBulkMarkSolved={handleBulkMarkSolved}
+              onBulkDelete={handleBulkDelete}
               onOpenFullQueue={() => {
-                setPortalMemberId('');
-                setCachedPortalMember(null);
-                handleNavigate('all-tickets', 'all');
+                setActiveView('all-tickets');
+                setActiveSubSection('all');
               }}
             />
           )}
@@ -617,29 +617,13 @@ export default function CrmWorkspaceShell({
               users={users}
               admins={admins}
               activeSubTab={activeSubSection === 'hod' ? 'hod' : 'team'}
+              onChangeSubTab={(tab) => setActiveSubSection(tab)}
               currentAdminId={user?._id || user?.id}
               onCreateMember={handleCreateTeamMember}
               onUpdateUser={handleUpdateUser}
               onResetPassword={handleResetMemberPassword}
               onManageTicket={(id) => setSelectedTicketId(id)}
               onOpenMemberPortal={handleOpenMemberPortal}
-            />
-          )}
-
-          {effectiveView === 'hod-hierarchy' && isAdmin && (
-            <HodHierarchyView
-              tickets={tickets}
-              users={users}
-              currentUser={user}
-              onUpdateUser={handleUpdateUser}
-              onInspectUserQueue={handleInspectUserQueue}
-              inspectedMember={inspectedMember}
-              inspectedTickets={inspectedTickets}
-              onClearInspected={() => {
-                setInspectedMember(null);
-                setInspectedTickets([]);
-              }}
-              onManageTicket={(id) => setSelectedTicketId(id)}
             />
           )}
         </main>

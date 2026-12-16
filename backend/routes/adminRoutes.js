@@ -1,4 +1,5 @@
 import express from 'express';
+import mongoose from 'mongoose';
 import Ticket from '../models/Ticket.js';
 import User, { DEPARTMENTS } from '../models/User.js';
 import { adminOnly, protect } from '../middleware/authMiddleware.js';
@@ -8,6 +9,7 @@ import {
   formatMinutes,
   getResolutionMinutes,
   isSolvedStatus,
+  ticketBelongsToUser,
 } from '../services/ticketService.js';
 
 const router = express.Router();
@@ -21,9 +23,9 @@ function serializeAdminUser(u) {
     _id: u._id,
     name: u.name,
     email: u.email,
-    role: u.role,
-    department: u.department,
-    isActive: u.isActive,
+    role: String(u.role || 'EXECUTIVE').trim().toUpperCase(),
+    department: u.department || 'Support Team',
+    isActive: u.isActive !== false,
     createdAt: u.createdAt,
   };
 }
@@ -178,7 +180,24 @@ router.get('/users', async (_req, res) => {
       recentWork: buildRecentWork(tickets, u).slice(0, 6),
     }));
 
-    const admins = adminUsers.map((a) => serializeAdminUser(a));
+    const hodTickets = tickets.filter(
+      (t) => String(t.createdByRole || '').toUpperCase() === 'ADMIN'
+    );
+    const admins = adminUsers.map((a) => {
+      const aid = String(a._id);
+      const ownHodTickets = hodTickets.filter(
+        (t) => t.createdBy && String(t.createdBy._id || t.createdBy) === aid
+      );
+      const hodSolvedCount = ownHodTickets.filter((t) =>
+        isSolvedStatus(t.status)
+      ).length;
+      return {
+        ...serializeAdminUser(a),
+        hodLoggedCount: ownHodTickets.length,
+        hodSolvedCount,
+        hodPendingCount: Math.max(0, ownHodTickets.length - hodSolvedCount),
+      };
+    });
 
     return res.json({ users: directory, admins });
   } catch (err) {
@@ -191,14 +210,18 @@ router.get('/users', async (_req, res) => {
 // PATCH /api/admin/users/:id — Change department, activate/deactivate, or update role
 router.patch('/users/:id', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(String(req.params.id))) {
+      return res.status(400).json({ message: 'Invalid team member ID.' });
+    }
     const { department, isActive, role } = req.body;
     const user = await User.findById(req.params.id).select('-password');
     if (!user) {
       return res.status(404).json({ message: 'Team member not found.' });
     }
 
-    if (department && DEPARTMENTS.includes(department)) {
-      user.department = department;
+    const validDepartments = [...DEPARTMENTS, 'Administration'];
+    if (department && validDepartments.includes(String(department).trim())) {
+      user.department = String(department).trim();
     }
     if (typeof isActive === 'boolean') {
       if (String(user._id) === String(req.user._id) && !isActive) {
@@ -208,8 +231,11 @@ router.patch('/users/:id', async (req, res) => {
       }
       user.isActive = isActive;
     }
-    if (role && ['ADMIN', 'EXECUTIVE'].includes(role)) {
-      user.role = role;
+    if (typeof role === 'string' && role.trim()) {
+      const normalizedRole = role.trim().toUpperCase();
+      if (['ADMIN', 'EXECUTIVE'].includes(normalizedRole)) {
+        user.role = normalizedRole;
+      }
     }
 
     await user.save();
@@ -253,10 +279,14 @@ router.patch('/users/:id/reset-password', async (req, res) => {
 // GET /api/admin/users/:id/tickets — Inspect a specific team member's live queue & recent work
 router.get('/users/:id/tickets', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(String(req.params.id))) {
+      return res.status(400).json({ message: 'Invalid team member ID.' });
+    }
     const [user, allTickets] = await Promise.all([
       User.findById(req.params.id).select('-password'),
       Ticket.find({})
-        .populate('assignedTo', 'name email department role')
+        .populate('assignedTo', 'name email department role isActive')
+        .populate('createdBy', 'name email department role')
         .sort({ updatedAt: -1 }),
     ]);
 
@@ -265,13 +295,13 @@ router.get('/users/:id/tickets', async (req, res) => {
     }
 
     const uid = String(user._id);
-    const assignedTickets = allTickets.filter(
-      (t) => t.assignedTo && String(t.assignedTo._id || t.assignedTo) === uid
+    const memberTickets = allTickets.filter((t) =>
+      ticketBelongsToUser(t, uid)
     );
 
     return res.json({
       user: serializeAdminUser(user),
-      tickets: assignedTickets,
+      tickets: memberTickets,
       metrics: computeUserMetrics(allTickets, user._id),
       recentWork: buildRecentWork(allTickets, user),
     });

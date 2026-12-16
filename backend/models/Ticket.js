@@ -1,6 +1,58 @@
 import mongoose from 'mongoose';
 import Counter from './Counter.js';
 
+export const ALLOWED_TICKET_STATUSES = [
+  'Solved',
+  'Not solved',
+  'Other Department',
+  'Open',
+  'Pending',
+  'In Progress',
+  'Resolved',
+  'Overdue',
+];
+
+const STATUS_LOOKUP = new Map(
+  ALLOWED_TICKET_STATUSES.map((s) => [s.toLowerCase(), s])
+);
+
+export function normalizeTicketStatus(value, fallback = null) {
+  if (typeof value !== 'string') return fallback;
+  const cleaned = value.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return fallback;
+  const exact = STATUS_LOOKUP.get(cleaned.toLowerCase());
+  if (exact) return exact;
+  if (cleaned.toLowerCase() === 'not_solved') return 'Not solved';
+  if (cleaned.toLowerCase() === 'in_progress') return 'In Progress';
+  if (cleaned.toLowerCase() === 'other_department') return 'Other Department';
+  return fallback;
+}
+
+export function normalizeForwardValue(value) {
+  if (typeof value !== 'string') return 'None';
+  const cleaned = value.trim();
+  if (
+    !cleaned ||
+    cleaned.toLowerCase() === 'none' ||
+    cleaned.toLowerCase() === 'none (handled by me)'
+  ) {
+    return 'None';
+  }
+  return cleaned;
+}
+
+export function normalizeActorRole(value, fallback = 'EXECUTIVE') {
+  if (typeof value !== 'string') return fallback;
+  const upper = value.trim().toUpperCase();
+  if (upper === 'ADMIN' || upper === 'HOD' || upper === 'HOD / ADMIN') {
+    return 'ADMIN';
+  }
+  if (upper === 'EXECUTIVE' || upper === 'TEAM') {
+    return 'EXECUTIVE';
+  }
+  return fallback;
+}
+
 const replySchema = new mongoose.Schema(
   {
     senderName: { type: String, required: true, trim: true },
@@ -99,17 +151,9 @@ const ticketSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: [
-        'Solved',
-        'Not solved',
-        'Other Department',
-        'Open',
-        'Pending',
-        'In Progress',
-        'Resolved',
-        'Overdue',
-      ],
+      enum: ALLOWED_TICKET_STATUSES,
       default: 'Solved',
+      trim: true,
     },
     assignedTo: {
       type: mongoose.Schema.Types.ObjectId,
@@ -121,6 +165,20 @@ const ticketSchema = new mongoose.Schema(
       ref: 'User',
       default: null,
     },
+    createdByRole: {
+      type: String,
+      enum: ['ADMIN', 'EXECUTIVE'],
+      default: 'EXECUTIVE',
+      uppercase: true,
+      trim: true,
+    },
+    lastUpdatedByRole: {
+      type: String,
+      enum: ['ADMIN', 'EXECUTIVE'],
+      default: 'EXECUTIVE',
+      uppercase: true,
+      trim: true,
+    },
     replies: [replySchema],
     resolvedAt: {
       type: Date,
@@ -130,7 +188,146 @@ const ticketSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+ticketSchema.index({ studentPhone: 1, createdAt: -1 });
+ticketSchema.index({ createdAt: -1 });
+ticketSchema.index({ assignedTo: 1, createdAt: -1 });
+ticketSchema.index({ createdBy: 1, createdAt: -1 });
+ticketSchema.index({ createdByRole: 1, createdAt: -1 });
+ticketSchema.index({ department: 1, status: 1 });
+
+ticketSchema.statics.backfillRoleMetadata = async function backfillRoleMetadata() {
+  try {
+    const db = this.db;
+    const usersCol = db.collection('users');
+    const [users, tickets] = await Promise.all([
+      usersCol.find({}, { projection: { _id: 1, role: 1 } }).toArray(),
+      this.collection
+        .find(
+          {},
+          {
+            projection: {
+              createdBy: 1,
+              assignedTo: 1,
+              createdByRole: 1,
+              lastUpdatedByRole: 1,
+              replies: 1,
+            },
+          }
+        )
+        .toArray(),
+    ]);
+
+    const roleByUserId = new Map();
+    for (const u of users) {
+      roleByUserId.set(String(u._id), normalizeActorRole(u.role, 'EXECUTIVE'));
+    }
+
+    let updatedCount = 0;
+    for (const doc of tickets) {
+      const updates = {};
+
+      const creatorRole =
+        roleByUserId.get(String(doc.createdBy || '')) ||
+        roleByUserId.get(String(doc.assignedTo || '')) ||
+        normalizeActorRole(doc.createdByRole, 'EXECUTIVE');
+
+      const validCreatedRole = ['ADMIN', 'EXECUTIVE'].includes(doc.createdByRole)
+        ? doc.createdByRole
+        : null;
+      const targetCreatedRole = validCreatedRole || creatorRole;
+      if (doc.createdByRole !== targetCreatedRole) {
+        updates.createdByRole = targetCreatedRole;
+      }
+
+      const validUpdatedRole = ['ADMIN', 'EXECUTIVE'].includes(
+        doc.lastUpdatedByRole
+      )
+        ? doc.lastUpdatedByRole
+        : null;
+      if (!validUpdatedRole) {
+        const replies = Array.isArray(doc.replies) ? doc.replies : [];
+        const lastReply = replies.length > 0 ? replies[replies.length - 1] : null;
+        const replyRoleRaw = String(lastReply?.senderRole || '').trim().toUpperCase();
+        const inferredUpdatedRole =
+          replyRoleRaw === 'ADMIN' || replyRoleRaw.includes('HOD')
+            ? 'ADMIN'
+            : targetCreatedRole;
+        updates.lastUpdatedByRole = inferredUpdatedRole;
+      }
+
+      if (Object.keys(updates).length > 0) {
+        await this.collection.updateOne({ _id: doc._id }, { $set: updates });
+        updatedCount += 1;
+      }
+    }
+
+    return updatedCount;
+  } catch (err) {
+    if (err.code === 26 || err.codeName === 'NamespaceNotFound') {
+      return 0;
+    }
+    throw err;
+  }
+};
+
+ticketSchema.statics.syncCounterWithExistingTickets =
+  async function syncCounterWithExistingTickets() {
+    try {
+      const existingCodes = await this.collection
+        .find(
+          { ticketCode: { $type: 'string' } },
+          { projection: { ticketCode: 1 } }
+        )
+        .toArray();
+
+      let maxNum = 1000;
+      for (const doc of existingCodes) {
+        const match = String(doc.ticketCode || '').match(/(\d+)$/);
+        if (match) {
+          const parsed = Number.parseInt(match[1], 10);
+          if (Number.isFinite(parsed) && parsed > maxNum) {
+            maxNum = parsed;
+          }
+        }
+      }
+
+      const counter = await Counter.findByIdAndUpdate(
+        { _id: 'ticketCode' },
+        { $max: { seq: maxNum } },
+        { new: true, upsert: true }
+      );
+
+      return counter?.seq ?? maxNum;
+    } catch (err) {
+      if (err.code === 26 || err.codeName === 'NamespaceNotFound') {
+        await Counter.findByIdAndUpdate(
+          { _id: 'ticketCode' },
+          { $max: { seq: 1000 } },
+          { new: true, upsert: true }
+        );
+        return 1000;
+      }
+      throw err;
+    }
+  };
+
 ticketSchema.pre('validate', async function assignTicketCode(next) {
+  if (typeof this.status === 'string') {
+    this.status = normalizeTicketStatus(this.status, 'Pending');
+  }
+  this.createdByRole = normalizeActorRole(this.createdByRole, 'EXECUTIVE');
+  this.lastUpdatedByRole = normalizeActorRole(
+    this.lastUpdatedByRole,
+    this.createdByRole
+  );
+  this.forwardedTo = normalizeForwardValue(this.forwardedTo);
+  if (!this.callResponse || !String(this.callResponse).trim()) {
+    this.callResponse = 'Yes';
+  }
+  if (!this.department || !String(this.department).trim()) {
+    this.department = 'Support Team';
+  }
+
   if (this.course?.trim()) {
     const formatted = this.batch?.trim()
       ? `${this.course.trim()} — ${this.batch.trim()}`
@@ -152,17 +349,33 @@ ticketSchema.pre('validate', async function assignTicketCode(next) {
   }
 
   if (!this.ticketCode) {
-    const counter = await Counter.findByIdAndUpdate(
-      { _id: 'ticketCode' },
-      { $inc: { seq: 1 } },
-      { new: true, upsert: true }
-    );
-    const num = counter.seq < 1001 ? 1001 : counter.seq;
-    if (counter.seq < 1001) {
-      counter.seq = 1001;
-      await counter.save();
+    let attempts = 0;
+    while (!this.ticketCode && attempts < 10) {
+      attempts += 1;
+      const counter = await Counter.findByIdAndUpdate(
+        { _id: 'ticketCode' },
+        { $inc: { seq: 1 } },
+        { new: true, upsert: true }
+      );
+      let num = counter.seq;
+      if (num < 1001) {
+        const raised = await Counter.findByIdAndUpdate(
+          { _id: 'ticketCode' },
+          { $max: { seq: 1001 } },
+          { new: true, upsert: true }
+        );
+        num = raised.seq;
+      }
+      const candidate = `#ZMT-${num}`;
+      const alreadyExists = await this.constructor.exists({
+        ticketCode: candidate,
+      });
+      if (!alreadyExists) {
+        this.ticketCode = candidate;
+      } else {
+        await this.constructor.syncCounterWithExistingTickets();
+      }
     }
-    this.ticketCode = `#ZMT-${num}`;
   }
   next();
 });

@@ -8,17 +8,21 @@ import {
   ArrowUpDown,
   ChevronDown,
 } from 'lucide-react';
+import BulkActionBar from '../components/BulkActionBar';
 import {
   STATUS_PILL_STYLES,
+  TICKET_SOURCE_OPTIONS,
   TIME_PERIOD_OPTIONS,
   buildMobileCountMap,
   getTicketBatchLabel,
   getTicketForwardLabel,
   getTicketResponseLabel,
   getTicketSolutionText,
+  getTicketSourceRole,
   getUniqueBatches,
   isSolvedStatus,
   matchesMobileQuery,
+  matchesTicketSource,
   matchesTimePeriodIST,
   normalizeMobileKey,
 } from '../data/constants';
@@ -52,16 +56,24 @@ export default function OverviewDashboard({
   globalSearch,
   onManageTicket,
   onClaimTicket,
+  onBulkMarkSolved,
+  onBulkDelete,
 }) {
   const [quickTab, setQuickTab] = useState('all');
   const [kpiFilter, setKpiFilter] = useState('ALL');
   const [mobileFilter, setMobileFilter] = useState('');
+  const [sourceFilter, setSourceFilter] = useState('ALL');
   const [timePeriod, setTimePeriod] = useState('ALL');
   const [batchFilter, setBatchFilter] = useState('ALL');
   const [executiveFilter, setExecutiveFilter] = useState('ALL');
   const [localSearch, setLocalSearch] = useState('');
   const [sortBy, setSortBy] = useState('newest');
   const [selectedIds, setSelectedIds] = useState([]);
+
+  const sourceScopedTickets = useMemo(
+    () => tickets.filter((t) => matchesTicketSource(t, sourceFilter)),
+    [tickets, sourceFilter]
+  );
 
   const mobileCountMap = useMemo(() => buildMobileCountMap(tickets), [tickets]);
   const batchOptions = useMemo(() => getUniqueBatches(tickets), [tickets]);
@@ -76,14 +88,20 @@ export default function OverviewDashboard({
   );
 
   const kpis = useMemo(() => {
-    const total = tickets.length;
-    const solved = tickets.filter((t) => isSolvedStatus(t.status)).length;
-    const pending = tickets.filter((t) => isPendingDoubt(t)).length;
-    const inProgress = tickets.filter((t) => t.status === 'In Progress').length;
-    const forwarded = tickets.filter((t) => isForwardedDoubt(t)).length;
+    const total = sourceScopedTickets.length;
+    const solved = sourceScopedTickets.filter((t) =>
+      isSolvedStatus(t.status)
+    ).length;
+    const pending = sourceScopedTickets.filter((t) => isPendingDoubt(t)).length;
+    const inProgress = sourceScopedTickets.filter(
+      (t) => t.status === 'In Progress'
+    ).length;
+    const forwarded = sourceScopedTickets.filter((t) =>
+      isForwardedDoubt(t)
+    ).length;
     const solvedPct = total > 0 ? Math.round((solved / total) * 100) : 0;
     return { total, solved, pending, inProgress, forwarded, solvedPct };
-  }, [tickets]);
+  }, [sourceScopedTickets]);
 
   const kpiCards = [
     {
@@ -147,6 +165,9 @@ export default function OverviewDashboard({
       if (batchFilter !== 'ALL' && getTicketBatchLabel(t) !== batchFilter) {
         return false;
       }
+      if (!matchesTicketSource(t, sourceFilter)) {
+        return false;
+      }
       if (!matchesTimePeriodIST(t, timePeriod)) {
         return false;
       }
@@ -194,6 +215,7 @@ export default function OverviewDashboard({
     quickTab,
     kpiFilter,
     executiveFilter,
+    sourceFilter,
     timePeriod,
     batchFilter,
     mobileFilter,
@@ -206,6 +228,7 @@ export default function OverviewDashboard({
     quickTab !== 'all' ||
     kpiFilter !== 'ALL' ||
     executiveFilter !== 'ALL' ||
+    sourceFilter !== 'ALL' ||
     timePeriod !== 'ALL' ||
     batchFilter !== 'ALL' ||
     mobileFilter.trim() !== '' ||
@@ -215,15 +238,22 @@ export default function OverviewDashboard({
     setQuickTab('all');
     setKpiFilter('ALL');
     setExecutiveFilter('ALL');
+    setSourceFilter('ALL');
     setTimePeriod('ALL');
     setBatchFilter('ALL');
     setMobileFilter('');
     setLocalSearch('');
+    setSelectedIds([]);
   };
+
+  const selectedTickets = useMemo(
+    () => visibleTickets.filter((t) => selectedIds.includes(t._id)),
+    [visibleTickets, selectedIds]
+  );
 
   const allSelected =
     visibleTickets.length > 0 &&
-    visibleTickets.every((t) => selectedIds.includes(t._id));
+    selectedTickets.length === visibleTickets.length;
 
   const toggleAll = () => {
     if (allSelected) setSelectedIds([]);
@@ -238,11 +268,12 @@ export default function OverviewDashboard({
 
   const handleExportCsv = () => {
     const header =
-      'Doubt ID,Student Name,Student Mobile,Batch,Response,Student Problem,Student Solution,Status,Forward,Handled By';
+      'Doubt ID,Source,Student Name,Student Mobile,Batch,Response,Student Problem,Student Solution,Status,Forward,Handled By';
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = visibleTickets.map((t) =>
       [
         t.ticketCode,
+        getTicketSourceRole(t) === 'ADMIN' ? 'HOD' : 'Team',
         t.studentName,
         t.studentPhone || t.studentEmail || '',
         getTicketBatchLabel(t),
@@ -253,6 +284,8 @@ export default function OverviewDashboard({
         getTicketForwardLabel(t),
         t.assignedTo
           ? `${t.assignedTo.name} (${t.assignedTo.department})`
+          : getTicketSourceRole(t) === 'ADMIN'
+          ? `${t.createdBy?.name || 'HOD'} (HOD)`
           : 'Unassigned',
       ]
         .map(esc)
@@ -313,7 +346,10 @@ export default function OverviewDashboard({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setQuickTab(tab.id)}
+                onClick={() => {
+                  setQuickTab(tab.id);
+                  setSelectedIds([]);
+                }}
                 className={`rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
                   active
                     ? 'bg-white text-[#111827] font-semibold shadow-xs border border-[#E5E7EB]/80'
@@ -332,7 +368,10 @@ export default function OverviewDashboard({
             <input
               type="tel"
               value={mobileFilter}
-              onChange={(e) => setMobileFilter(e.target.value)}
+              onChange={(e) => {
+                setMobileFilter(e.target.value);
+                setSelectedIds([]);
+              }}
               placeholder="Filter by mobile..."
               aria-label="Filter by student mobile number"
               className="w-full rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-6 py-2 text-xs text-gray-800 placeholder:text-gray-400 focus:border-[#FB7336] focus:outline-none focus:ring-2 focus:ring-[#FB7336]/15 tabular-nums"
@@ -351,8 +390,30 @@ export default function OverviewDashboard({
 
           <div className="relative shrink-0">
             <select
+              value={sourceFilter}
+              onChange={(e) => {
+                setSourceFilter(e.target.value);
+                setSelectedIds([]);
+              }}
+              aria-label="Filter by Source (Team vs HOD)"
+              className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
+            >
+              {TICKET_SOURCE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+          </div>
+
+          <div className="relative shrink-0">
+            <select
               value={timePeriod}
-              onChange={(e) => setTimePeriod(e.target.value)}
+              onChange={(e) => {
+                setTimePeriod(e.target.value);
+                setSelectedIds([]);
+              }}
               aria-label="Filter by Time Period"
               className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
             >
@@ -368,7 +429,10 @@ export default function OverviewDashboard({
           <div className="relative shrink-0">
             <select
               value={batchFilter}
-              onChange={(e) => setBatchFilter(e.target.value)}
+              onChange={(e) => {
+                setBatchFilter(e.target.value);
+                setSelectedIds([]);
+              }}
               aria-label="Filter by Batch"
               className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
             >
@@ -385,7 +449,10 @@ export default function OverviewDashboard({
           <div className="relative shrink-0">
             <select
               value={executiveFilter}
-              onChange={(e) => setExecutiveFilter(e.target.value)}
+              onChange={(e) => {
+                setExecutiveFilter(e.target.value);
+                setSelectedIds([]);
+              }}
               aria-label="Filter by Executive"
               className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
             >
@@ -447,6 +514,14 @@ export default function OverviewDashboard({
           )}
         </div>
       </div>
+
+      {/* Contextual Bulk Action Bar (shown only when rows are selected) */}
+      <BulkActionBar
+        selectedTickets={selectedTickets}
+        onMarkSolved={onBulkMarkSolved}
+        onDeleteSelected={onBulkDelete}
+        onClearSelection={() => setSelectedIds([])}
+      />
 
       {/* 9-Column Student Doubts Table */}
       <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden">
@@ -607,6 +682,10 @@ export default function OverviewDashboard({
                         ) : ticket.assignedTo ? (
                           <span className="font-medium text-slate-700">
                             {ticket.assignedTo.name} ({ticket.assignedTo.department})
+                          </span>
+                        ) : getTicketSourceRole(ticket) === 'ADMIN' ? (
+                          <span className="inline-flex items-center rounded-full border border-[#FDBA8C]/70 bg-[#FFF4EC] px-2.5 py-0.5 text-[12.5px] font-semibold text-[#C2410C]">
+                            HOD ({ticket.createdBy?.name || 'Admin'})
                           </span>
                         ) : (
                           <button

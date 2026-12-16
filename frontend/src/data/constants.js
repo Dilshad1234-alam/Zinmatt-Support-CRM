@@ -124,6 +124,60 @@ export const TIME_PERIOD_OPTIONS = [
   { value: 'YEAR', label: 'Time: Year' },
 ];
 
+export const TICKET_SOURCE_OPTIONS = [
+  { value: 'ALL', label: 'Source: All' },
+  { value: 'EXECUTIVE', label: 'Team Only' },
+  { value: 'ADMIN', label: 'HOD Only' },
+];
+
+export function getTicketSourceRole(ticket) {
+  if (!ticket) return 'EXECUTIVE';
+  const explicit = String(ticket.createdByRole || '').trim().toUpperCase();
+  if (explicit === 'ADMIN' || explicit === 'EXECUTIVE') return explicit;
+  const creatorRole = String(ticket.createdBy?.role || '').trim().toUpperCase();
+  if (creatorRole === 'ADMIN' || creatorRole === 'EXECUTIVE') return creatorRole;
+  const assigneeRole = String(ticket.assignedTo?.role || '').trim().toUpperCase();
+  if (assigneeRole === 'ADMIN' || assigneeRole === 'EXECUTIVE') return assigneeRole;
+  return 'EXECUTIVE';
+}
+
+export function matchesTicketSource(ticket, sourceFilter = 'ALL') {
+  if (!sourceFilter || sourceFilter === 'ALL') return true;
+  return getTicketSourceRole(ticket) === sourceFilter;
+}
+
+export function ticketBelongsToMember(ticket, member) {
+  if (!ticket || !member) return false;
+  const targetUserId = String(member._id || member.id || '');
+  const targetUserNameLower = String(member.name || '')
+    .trim()
+    .toLowerCase();
+  const assignedId = String(
+    ticket.assignedTo?._id ||
+      ticket.assignedTo?.id ||
+      (typeof ticket.assignedTo === 'string' ? ticket.assignedTo : '') ||
+      ''
+  );
+  if (assignedId) {
+    return Boolean(targetUserId) && assignedId === targetUserId;
+  }
+
+  const createdId = String(
+    ticket.createdBy?._id ||
+      ticket.createdBy?.id ||
+      (typeof ticket.createdBy === 'string' ? ticket.createdBy : '') ||
+      ''
+  );
+  if (createdId) {
+    return Boolean(targetUserId) && createdId === targetUserId;
+  }
+
+  const firstReplySender = String(ticket.replies?.[0]?.senderName || '')
+    .trim()
+    .toLowerCase();
+  return Boolean(targetUserNameLower) && firstReplySender === targetUserNameLower;
+}
+
 function getISTCalendarParts(dateInput) {
   const d = new Date(dateInput);
   if (Number.isNaN(d.getTime())) return null;

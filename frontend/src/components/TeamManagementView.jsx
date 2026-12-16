@@ -41,6 +41,7 @@ export default function TeamManagementView({
   users = [],
   admins = [],
   activeSubTab = 'team',
+  onChangeSubTab,
   currentAdminId,
   onCreateMember,
   onUpdateUser,
@@ -311,63 +312,97 @@ export default function TeamManagementView({
 
   return (
     <div className="space-y-5">
-      {/* Top Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center flex-wrap gap-2.5">
-          <h2 className="font-heading text-xl font-bold text-[#111827]">
-            {isHodTab ? 'Admin / HOD Accounts' : 'Team'}
-          </h2>
-          {isHodTab ? (
-            <>
-              <span className="rounded-full border border-[#E5E7EB] bg-gray-50 px-2.5 py-0.5 text-[11px] font-semibold text-gray-700 tabular-nums">
-                {admins.length} Admin{admins.length !== 1 ? 's' : ''}
-              </span>
-              <span className="rounded-full bg-[#ECFDF3] border border-[#BBF7D0] px-2.5 py-0.5 text-[11px] font-semibold text-[#15803D] tabular-nums">
-                {activeAdminCount} Active
-              </span>
-              <span
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
-                  inactiveAdminCount > 0
-                    ? 'border-[#FCD9BD] bg-[#FEF3EB] text-[#B45309]'
-                    : 'border-[#E5E7EB] bg-slate-100 text-slate-600'
-                }`}
-              >
-                {inactiveAdminCount} Inactive
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="rounded-full border border-[#E5E7EB] bg-gray-50 px-2.5 py-0.5 text-[11px] font-semibold text-gray-700 tabular-nums">
-                {teamMembers.length} Member{teamMembers.length !== 1 ? 's' : ''}
-              </span>
-              <span className="rounded-full bg-[#ECFDF3] border border-[#BBF7D0] px-2.5 py-0.5 text-[11px] font-semibold text-[#15803D] tabular-nums">
-                {activeCount} Active
-              </span>
-              <span
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
-                  inactiveCount > 0
-                    ? 'border-[#FCD9BD] bg-[#FEF3EB] text-[#B45309]'
-                    : 'border-[#E5E7EB] bg-slate-100 text-slate-600'
-                }`}
-              >
-                {inactiveCount} Inactive
-              </span>
-            </>
-          )}
+      {/* Top Header Bar: Team & HOD Work Monitor + Sub-Tabs + Create Action */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center flex-wrap gap-2">
+            <h2 className="font-heading text-xl font-bold text-[#111827]">
+              Team &amp; HOD Work Monitor
+            </h2>
+            {isHodTab ? (
+              <>
+                <span className="rounded-full border border-[#E5E7EB] bg-gray-50 px-2.5 py-0.5 text-[11px] font-semibold text-gray-700 tabular-nums">
+                  {admins.length} Admin{admins.length !== 1 ? 's' : ''}
+                </span>
+                <span className="rounded-full bg-[#ECFDF3] border border-[#BBF7D0] px-2.5 py-0.5 text-[11px] font-semibold text-[#15803D] tabular-nums">
+                  {activeAdminCount} Active
+                </span>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                    inactiveAdminCount > 0
+                      ? 'border-[#FCD9BD] bg-[#FEF3EB] text-[#B45309]'
+                      : 'border-[#E5E7EB] bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {inactiveAdminCount} Inactive
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="rounded-full border border-[#E5E7EB] bg-gray-50 px-2.5 py-0.5 text-[11px] font-semibold text-gray-700 tabular-nums">
+                  {teamMembers.length} Member{teamMembers.length !== 1 ? 's' : ''}
+                </span>
+                <span className="rounded-full bg-[#ECFDF3] border border-[#BBF7D0] px-2.5 py-0.5 text-[11px] font-semibold text-[#15803D] tabular-nums">
+                  {activeCount} Active
+                </span>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                    inactiveCount > 0
+                      ? 'border-[#FCD9BD] bg-[#FEF3EB] text-[#B45309]'
+                      : 'border-[#E5E7EB] bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {inactiveCount} Inactive
+                </span>
+              </>
+            )}
+          </div>
+          <p className="text-xs text-gray-500 mt-1">
+            Manage team members, Admin / HOD accounts, and daily work progress
+          </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() =>
-            handleOpenCreateModal(isHodTab ? 'ADMIN' : 'EXECUTIVE')
-          }
-          className="brand-gradient brand-gradient-hover inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition-all cursor-pointer w-fit"
-        >
-          <UserPlus className="w-4 h-4" />
-          <span>
-            {isHodTab ? '+ Create Admin / HOD' : '+ Create Team Member'}
-          </span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onChangeSubTab && (
+            <div className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-1 whitespace-nowrap">
+              <button
+                type="button"
+                onClick={() => onChangeSubTab('team')}
+                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                  !isHodTab
+                    ? 'brand-gradient text-white shadow-xs'
+                    : 'text-gray-600 hover:text-gray-900 hover:bg-white/70'
+                }`}
+              >
+                Team ({teamMembers.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeSubTab('hod')}
+                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                  isHodTab
+                    ? 'brand-gradient text-white shadow-xs'
+                    : 'text-gray-600 hover:text-gray-900 hover:bg-white/70'
+                }`}
+              >
+                Admin / HOD ({admins.length})
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() =>
+              handleOpenCreateModal(isHodTab ? 'ADMIN' : 'EXECUTIVE')
+            }
+            className="brand-gradient brand-gradient-hover inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>
+              {isHodTab ? '+ Create Admin / HOD' : '+ Create Team Member'}
+            </span>
+          </button>
+        </div>
       </div>
 
       {!isHodTab ? (
@@ -755,6 +790,13 @@ export default function TeamManagementView({
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        title="Doubts logged directly by this HOD account (separate from Team)"
+                        className="inline-flex items-center rounded-full border border-[#E5E7EB] bg-gray-50 px-2.5 py-1 text-xs font-medium text-gray-700 tabular-nums"
+                      >
+                        {admin.hodLoggedCount ?? 0} HOD log
+                        {(admin.hodLoggedCount ?? 0) !== 1 ? 's' : ''}
+                      </span>
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
                           admin.isActive !== false

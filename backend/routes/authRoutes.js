@@ -19,9 +19,9 @@ function serializeUser(user) {
     _id: user._id,
     name: user.name,
     email: user.email,
-    role: user.role,
-    department: user.department,
-    isActive: user.isActive,
+    role: String(user.role || 'EXECUTIVE').trim().toUpperCase(),
+    department: user.department || 'Support Team',
+    isActive: user.isActive !== false,
     createdAt: user.createdAt,
   };
 }

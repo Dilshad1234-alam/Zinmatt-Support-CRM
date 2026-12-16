@@ -39,18 +39,27 @@ export function formatMinutes(totalMinutes) {
   return `${mins}m`;
 }
 
+export function ticketBelongsToUser(ticket, userId) {
+  if (!ticket || !userId) return false;
+  const uid = String(userId);
+  const assignedId = ticket.assignedTo
+    ? String(ticket.assignedTo._id || ticket.assignedTo)
+    : '';
+  if (assignedId) {
+    return assignedId === uid;
+  }
+  const createdId = ticket.createdBy
+    ? String(ticket.createdBy._id || ticket.createdBy)
+    : '';
+  return createdId === uid;
+}
+
 export function computeUserMetrics(tickets, userId) {
   const uid = String(userId);
   const assigned = tickets.filter(
     (t) => t.assignedTo && String(t.assignedTo._id || t.assignedTo) === uid
   );
-  const loggedTickets = tickets.filter((t) => {
-    const isAssigned =
-      t.assignedTo && String(t.assignedTo._id || t.assignedTo) === uid;
-    const isCreator =
-      t.createdBy && String(t.createdBy._id || t.createdBy) === uid;
-    return isAssigned || isCreator;
-  });
+  const loggedTickets = tickets.filter((t) => ticketBelongsToUser(t, uid));
 
   const resolved = loggedTickets.filter((t) => isSolvedStatus(t.status));
   const loggedTodayTickets = loggedTickets.filter((t) =>

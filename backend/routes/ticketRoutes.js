@@ -1,6 +1,11 @@
 import express from 'express';
-import Ticket from '../models/Ticket.js';
-import User from '../models/User.js';
+import mongoose from 'mongoose';
+import Ticket, {
+  normalizeActorRole,
+  normalizeForwardValue,
+  normalizeTicketStatus,
+} from '../models/Ticket.js';
+import User, { DEPARTMENTS } from '../models/User.js';
 import { adminOnly, protect } from '../middleware/authMiddleware.js';
 import {
   computeUserMetrics,
@@ -21,16 +26,58 @@ const POPULATE_ASSIGNEE = [
   },
 ];
 
-const ALLOWED_STATUSES = [
-  'Solved',
-  'Not solved',
-  'Other Department',
-  'Open',
-  'Pending',
-  'In Progress',
-  'Resolved',
-  'Overdue',
-];
+function isValidObjectId(id) {
+  return Boolean(id) && mongoose.Types.ObjectId.isValid(String(id));
+}
+
+function buildCreatedAtRangeFilter({ period, from, to } = {}) {
+  const range = {};
+  const p = String(period || '').trim().toLowerCase();
+
+  if (p && p !== 'all' && p !== 'all_time') {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(now);
+    const year = Number(parts.find((x) => x.type === 'year')?.value);
+    const month = Number(parts.find((x) => x.type === 'month')?.value);
+    const day = Number(parts.find((x) => x.type === 'day')?.value);
+    const pad = (n) => String(n).padStart(2, '0');
+    const istMidnight = (y, m, d) =>
+      new Date(`${y}-${pad(m)}-${pad(d)}T00:00:00+05:30`);
+
+    if (p === 'day' || p === 'today') {
+      range.$gte = istMidnight(year, month, day);
+    } else if (p === 'week') {
+      const todayStart = istMidnight(year, month, day);
+      const weekday = new Date(todayStart.getTime() + 5.5 * 3600000).getUTCDay();
+      const offsetDays = weekday === 0 ? 6 : weekday - 1;
+      range.$gte = new Date(todayStart.getTime() - offsetDays * 86400000);
+    } else if (p === 'month') {
+      range.$gte = istMidnight(year, month, 1);
+    } else if (p === 'year') {
+      range.$gte = istMidnight(year, 1, 1);
+    }
+  }
+
+  if (from) {
+    const parsedFrom = new Date(from);
+    if (!Number.isNaN(parsedFrom.getTime())) {
+      range.$gte = parsedFrom;
+    }
+  }
+  if (to) {
+    const parsedTo = new Date(to);
+    if (!Number.isNaN(parsedTo.getTime())) {
+      range.$lte = parsedTo;
+    }
+  }
+
+  return Object.keys(range).length > 0 ? range : null;
+}
 
 function deriveSubjectFromProblem(problemText = '') {
   const clean = String(problemText).trim().replace(/\s+/g, ' ');
@@ -109,17 +156,25 @@ router.get('/executives', protect, async (_req, res) => {
   }
 });
 
-// GET /api/tickets/my — Logged-in executive's assigned or created/forwarded student doubts
+// GET /api/tickets/my — Logged-in executive's strictly scoped student doubts
 router.get('/my', protect, async (req, res) => {
   try {
-    const { status, search } = req.query;
+    const { status, search, period, from, to } = req.query;
     const ownershipFilter = {
-      $or: [{ assignedTo: req.user._id }, { createdBy: req.user._id }],
+      $or: [
+        { assignedTo: req.user._id },
+        { assignedTo: null, createdBy: req.user._id },
+      ],
     };
-    const filter =
-      status && status !== 'ALL'
-        ? { ...ownershipFilter, status }
-        : ownershipFilter;
+    const filter = { ...ownershipFilter };
+    if (status && status !== 'ALL') {
+      const normalized = normalizeTicketStatus(status);
+      filter.status = normalized || status;
+    }
+    const createdAtRange = buildCreatedAtRangeFilter({ period, from, to });
+    if (createdAtRange) {
+      filter.createdAt = createdAtRange;
+    }
 
     let tickets = await Ticket.find(filter)
       .populate(POPULATE_ASSIGNEE)
@@ -150,7 +205,7 @@ router.get('/my', protect, async (req, res) => {
       );
     }
 
-    const allMyTickets = await Ticket.find({ assignedTo: req.user._id });
+    const allMyTickets = await Ticket.find(ownershipFilter);
     const metrics = computeUserMetrics(allMyTickets, req.user._id);
 
     return res.json({ tickets, metrics });
@@ -161,7 +216,7 @@ router.get('/my', protect, async (req, res) => {
   }
 });
 
-// GET /api/tickets/department — Unassigned or forwarded doubts matching the executive's department
+// GET /api/tickets/department — Unassigned Team doubts or forwarded doubts matching the executive's department
 router.get('/department', protect, async (req, res) => {
   try {
     const filter =
@@ -169,8 +224,12 @@ router.get('/department', protect, async (req, res) => {
         ? { assignedTo: null }
         : {
             $or: [
-              { department: req.user.department, assignedTo: null },
               { forwardedTo: req.user.department },
+              {
+                department: req.user.department,
+                assignedTo: null,
+                createdByRole: 'EXECUTIVE',
+              },
             ],
           };
 
@@ -189,14 +248,37 @@ router.get('/department', protect, async (req, res) => {
 // GET /api/tickets/all — Admin master database across all departments
 router.get('/all', protect, adminOnly, async (req, res) => {
   try {
-    const { department, assignedTo, status, priority, search } = req.query;
+    const {
+      department,
+      assignedTo,
+      status,
+      priority,
+      source,
+      search,
+      period,
+      from,
+      to,
+    } = req.query;
     const filter = {};
 
     if (department && department !== 'ALL') filter.department = department;
-    if (status && status !== 'ALL') filter.status = status;
+    if (status && status !== 'ALL') {
+      filter.status = normalizeTicketStatus(status) || status;
+    }
     if (priority && priority !== 'ALL') filter.priority = priority;
+    if (source && String(source).toUpperCase() !== 'ALL') {
+      filter.createdByRole = normalizeActorRole(String(source), 'EXECUTIVE');
+    }
     if (assignedTo && assignedTo !== 'ALL') {
-      filter.assignedTo = assignedTo === 'UNASSIGNED' ? null : assignedTo;
+      if (assignedTo === 'UNASSIGNED') {
+        filter.assignedTo = null;
+      } else if (isValidObjectId(assignedTo)) {
+        filter.assignedTo = assignedTo;
+      }
+    }
+    const createdAtRange = buildCreatedAtRangeFilter({ period, from, to });
+    if (createdAtRange) {
+      filter.createdAt = createdAtRange;
     }
 
     let tickets = await Ticket.find(filter)
@@ -246,10 +328,12 @@ router.post('/', protect, async (req, res) => {
       studentEmail,
       studentPhone,
       studentMobile,
+      mobile,
       course,
       batch,
       courseBatch,
       callResponse,
+      response,
       forward,
       forwardedTo,
       department,
@@ -257,19 +341,23 @@ router.post('/', protect, async (req, res) => {
       subject,
       description,
       studentProblem,
+      problem,
       solutionGiven,
       studentSolution,
+      solution,
       priority,
       status,
       assignedTo,
     } = req.body;
 
-    const rawPhone = (studentPhone ?? studentMobile ?? '').trim();
-    const rawProblem = (description ?? studentProblem ?? '').trim();
-    const rawSolution = (solutionGiven ?? studentSolution ?? '').trim();
-    const rawBatch = (batch ?? '').trim();
-    const rawResponse = (callResponse ?? 'Yes').trim() || 'Yes';
-    const rawForward = (forward ?? '').trim();
+    const rawPhone = String(studentPhone ?? studentMobile ?? mobile ?? '').trim();
+    const rawProblem = String(description ?? studentProblem ?? problem ?? '').trim();
+    const rawSolution = String(
+      solutionGiven ?? studentSolution ?? solution ?? ''
+    ).trim();
+    const rawBatch = String(batch ?? '').trim();
+    const rawResponse = String(callResponse ?? response ?? 'Yes').trim() || 'Yes';
+    const rawForward = String(forward ?? '').trim();
 
     if (!studentName?.trim() || !rawPhone || !rawBatch || !rawProblem) {
       return res.status(400).json({
@@ -285,11 +373,8 @@ router.post('/', protect, async (req, res) => {
       });
     }
 
-    const resolvedStatus = ALLOWED_STATUSES.includes(status)
-      ? status
-      : rawSolution
-      ? 'Solved'
-      : 'Not solved';
+    const resolvedStatus =
+      normalizeTicketStatus(status) || (rawSolution ? 'Solved' : 'Not solved');
 
     if (isSolvedStatus(resolvedStatus) && !rawSolution) {
       return res.status(400).json({
@@ -298,17 +383,17 @@ router.post('/', protect, async (req, res) => {
       });
     }
 
-    let assigneeId = req.user.role === 'EXECUTIVE' ? req.user._id : null;
+    const actorRole = normalizeActorRole(req.user.role, 'EXECUTIVE');
+    let assigneeId = actorRole === 'EXECUTIVE' ? req.user._id : null;
     let resolvedDepartment =
       department?.trim() ||
-      (req.user.role === 'EXECUTIVE' ? req.user.department : 'Support Team');
-    let resolvedForwardLabel =
-      forwardedTo?.trim() && forwardedTo.trim() !== 'None'
-        ? forwardedTo.trim()
-        : 'None';
+      (actorRole === 'EXECUTIVE'
+        ? req.user.department
+        : req.user.department || 'Administration');
+    let resolvedForwardLabel = normalizeForwardValue(forwardedTo);
     let forwardLogMessage = '';
 
-    if (rawForward && rawForward !== 'NONE' && rawForward !== 'None') {
+    if (rawForward && normalizeForwardValue(rawForward) !== 'None') {
       if (rawForward.startsWith('DEPT:')) {
         const targetDept = rawForward.slice(5).trim();
         if (targetDept) {
@@ -319,29 +404,37 @@ router.post('/', protect, async (req, res) => {
         }
       } else if (rawForward.startsWith('EXEC:')) {
         const targetExecId = rawForward.slice(5).trim();
-        const targetExec = await User.findOne({
-          _id: targetExecId,
-          role: { $ne: 'ADMIN' },
-          isActive: true,
-        });
-        if (targetExec) {
-          assigneeId = targetExec._id;
-          resolvedDepartment = targetExec.department;
-          resolvedForwardLabel = `${targetExec.name} (${targetExec.department})`;
-          forwardLogMessage = `Forwarded to ${targetExec.name} (${targetExec.department}).`;
+        if (isValidObjectId(targetExecId)) {
+          const targetExec = await User.findOne({
+            _id: targetExecId,
+            role: { $ne: 'ADMIN' },
+            isActive: true,
+          });
+          if (targetExec) {
+            assigneeId = targetExec._id;
+            resolvedDepartment = targetExec.department;
+            resolvedForwardLabel = `${targetExec.name} (${targetExec.department})`;
+            forwardLogMessage = `Forwarded to ${targetExec.name} (${targetExec.department}).`;
+          }
         }
+      } else if (DEPARTMENTS.includes(rawForward)) {
+        resolvedDepartment = rawForward;
+        assigneeId = null;
+        resolvedForwardLabel = rawForward;
+        forwardLogMessage = `Forwarded to ${rawForward} department queue.`;
       } else {
         resolvedForwardLabel = rawForward;
         forwardLogMessage = `Forwarded to ${rawForward}.`;
       }
     } else if (assignedTo !== undefined) {
       if (req.user.role === 'ADMIN') {
-        assigneeId = assignedTo || null;
+        assigneeId = isValidObjectId(assignedTo) ? assignedTo : null;
       } else if (assignedTo === '' || assignedTo === null) {
         assigneeId = null;
       } else if (
         assignedTo !== 'self' &&
-        String(assignedTo) !== String(req.user._id)
+        String(assignedTo) !== String(req.user._id) &&
+        isValidObjectId(assignedTo)
       ) {
         const targetExec = await User.findOne({
           _id: assignedTo,
@@ -415,6 +508,8 @@ router.post('/', protect, async (req, res) => {
       status: resolvedStatus,
       assignedTo: assigneeId,
       createdBy: req.user._id,
+      createdByRole: actorRole,
+      lastUpdatedByRole: actorRole,
       resolvedAt: isSolvedStatus(resolvedStatus) ? new Date() : null,
       replies: initialReplies,
     });
@@ -431,9 +526,12 @@ router.post('/', protect, async (req, res) => {
   }
 });
 
-// PATCH /api/tickets/:id — General ticket update (course, batch, department, category, priority, status, assignedTo)
+// PATCH /api/tickets/:id — General ticket update (student details, problem, solution, status, forward)
 router.patch('/:id', protect, async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid ticket ID.' });
+    }
     const ticket = await Ticket.findById(req.params.id);
     if (!ticket) {
       return res.status(404).json({ message: 'Ticket not found.' });
@@ -448,10 +546,13 @@ router.patch('/:id', protect, async (req, res) => {
     const {
       studentName,
       studentPhone,
+      studentMobile,
+      mobile,
       course,
       batch,
       courseBatch,
       callResponse,
+      response,
       forward,
       forwardedTo,
       department,
@@ -459,11 +560,21 @@ router.patch('/:id', protect, async (req, res) => {
       priority,
       status,
       description,
+      studentProblem,
+      problem,
       solutionGiven,
+      studentSolution,
+      solution,
       assignedTo,
     } = req.body;
 
+    const incomingPhone = studentPhone ?? studentMobile ?? mobile;
+    const incomingResponse = callResponse ?? response;
+    const incomingProblem = description ?? studentProblem ?? problem;
+    const incomingSolution = solutionGiven ?? studentSolution ?? solution;
+
     const changes = [];
+    let forwardHandledDepartment = false;
 
     if (
       typeof studentName === 'string' &&
@@ -475,17 +586,17 @@ router.patch('/:id', protect, async (req, res) => {
     }
 
     if (
-      typeof studentPhone === 'string' &&
-      studentPhone.trim() &&
-      studentPhone.trim() !== (ticket.studentPhone || '')
+      typeof incomingPhone === 'string' &&
+      incomingPhone.trim() &&
+      incomingPhone.trim() !== (ticket.studentPhone || '')
     ) {
-      const digits = studentPhone.replace(/\D/g, '');
+      const digits = incomingPhone.replace(/\D/g, '');
       if (digits.length < 10) {
         return res.status(400).json({
           message: 'Please enter a valid 10-digit Student Mobile number.',
         });
       }
-      ticket.studentPhone = studentPhone.trim();
+      ticket.studentPhone = incomingPhone.trim();
       changes.push(`Mobile → ${ticket.studentPhone}`);
     }
 
@@ -513,43 +624,52 @@ router.patch('/:id', protect, async (req, res) => {
     }
 
     if (
-      typeof callResponse === 'string' &&
-      callResponse.trim() &&
-      callResponse.trim() !== (ticket.callResponse || '')
+      typeof incomingResponse === 'string' &&
+      incomingResponse.trim() &&
+      incomingResponse.trim() !== (ticket.callResponse || '')
     ) {
-      ticket.callResponse = callResponse.trim();
+      ticket.callResponse = incomingResponse.trim();
       changes.push(`Response → ${ticket.callResponse}`);
     }
 
     if (
-      typeof description === 'string' &&
-      description.trim() &&
-      description.trim() !== (ticket.description || '')
+      typeof incomingProblem === 'string' &&
+      incomingProblem.trim() &&
+      incomingProblem.trim() !== (ticket.description || '')
     ) {
-      ticket.description = description.trim();
+      ticket.description = incomingProblem.trim();
       ticket.subject = deriveSubjectFromProblem(ticket.description);
       changes.push('Problem updated');
     }
 
     if (typeof forward === 'string' && forward.trim()) {
       const fVal = forward.trim();
-      if (fVal === 'NONE' || fVal === 'None') {
-        ticket.forwardedTo = 'None';
-        if (req.user.role === 'EXECUTIVE') {
-          ticket.assignedTo = req.user._id;
-          ticket.department = req.user.department;
+      if (normalizeForwardValue(fVal) === 'None') {
+        if ((ticket.forwardedTo || 'None') !== 'None') {
+          ticket.forwardedTo = 'None';
+          if (req.user.role === 'EXECUTIVE') {
+            ticket.assignedTo = req.user._id;
+            ticket.department = req.user.department;
+            forwardHandledDepartment = true;
+          }
+          changes.push('Forward → None');
         }
-        changes.push('Forward → None');
       } else if (fVal.startsWith('DEPT:')) {
         const targetDept = fVal.slice(5).trim();
         if (targetDept) {
           ticket.department = targetDept;
           ticket.assignedTo = null;
           ticket.forwardedTo = targetDept;
+          forwardHandledDepartment = true;
           changes.push(`Forwarded to ${targetDept}`);
         }
       } else if (fVal.startsWith('EXEC:')) {
         const targetExecId = fVal.slice(5).trim();
+        if (!isValidObjectId(targetExecId)) {
+          return res
+            .status(400)
+            .json({ message: 'Invalid target team member ID.' });
+        }
         const targetUser = await User.findById(targetExecId);
         if (!targetUser) {
           return res
@@ -559,20 +679,30 @@ router.patch('/:id', protect, async (req, res) => {
         ticket.assignedTo = targetUser._id;
         ticket.department = targetUser.department;
         ticket.forwardedTo = `${targetUser.name} (${targetUser.department})`;
+        forwardHandledDepartment = true;
         changes.push(
           `Forwarded to ${targetUser.name} (${targetUser.department})`
         );
+      } else if (DEPARTMENTS.includes(fVal)) {
+        ticket.department = fVal;
+        ticket.assignedTo = null;
+        ticket.forwardedTo = fVal;
+        forwardHandledDepartment = true;
+        changes.push(`Forwarded to ${fVal}`);
+      } else if (fVal !== (ticket.forwardedTo || 'None')) {
+        ticket.forwardedTo = fVal;
+        changes.push(`Forwarded to ${fVal}`);
       }
-    } else if (
-      typeof forwardedTo === 'string' &&
-      forwardedTo.trim() &&
-      forwardedTo.trim() !== (ticket.forwardedTo || '')
-    ) {
-      ticket.forwardedTo = forwardedTo.trim();
-      changes.push(`Forward → ${ticket.forwardedTo}`);
+    } else if (typeof forwardedTo === 'string') {
+      const normalizedFwd = normalizeForwardValue(forwardedTo);
+      if (normalizedFwd !== (ticket.forwardedTo || 'None')) {
+        ticket.forwardedTo = normalizedFwd;
+        changes.push(`Forward → ${ticket.forwardedTo}`);
+      }
     }
 
     if (
+      !forwardHandledDepartment &&
       typeof department === 'string' &&
       department.trim() &&
       department.trim() !== ticket.department
@@ -601,22 +731,26 @@ router.patch('/:id', protect, async (req, res) => {
     }
 
     if (
-      typeof solutionGiven === 'string' &&
-      solutionGiven.trim() !== (ticket.solutionGiven || '')
+      typeof incomingSolution === 'string' &&
+      incomingSolution.trim() !== (ticket.solutionGiven || '')
     ) {
-      ticket.solutionGiven = solutionGiven.trim();
+      ticket.solutionGiven = incomingSolution.trim();
       changes.push('Solution updated');
     }
 
-    if (
-      typeof status === 'string' &&
-      ALLOWED_STATUSES.includes(status) &&
-      status !== ticket.status
-    ) {
-      const prevStatus = ticket.status;
-      ticket.status = status;
-      ticket.resolvedAt = isSolvedStatus(status) ? new Date() : null;
-      changes.push(`Status: ${prevStatus} → ${status}`);
+    if (typeof status === 'string' && status.trim()) {
+      const normalizedStatus = normalizeTicketStatus(status);
+      if (!normalizedStatus) {
+        return res.status(400).json({ message: 'Invalid ticket status.' });
+      }
+      if (normalizedStatus !== ticket.status) {
+        const prevStatus = ticket.status;
+        ticket.status = normalizedStatus;
+        ticket.resolvedAt = isSolvedStatus(normalizedStatus)
+          ? ticket.resolvedAt || new Date()
+          : null;
+        changes.push(`Status: ${prevStatus} → ${normalizedStatus}`);
+      }
     }
 
     if (assignedTo !== undefined && canModifyTicket(ticket, req.user)) {
@@ -626,6 +760,11 @@ router.patch('/:id', protect, async (req, res) => {
       const nextAssigneeStr = assignedTo ? String(assignedTo) : '';
       if (currentAssigneeStr !== nextAssigneeStr) {
         if (nextAssigneeStr) {
+          if (!isValidObjectId(nextAssigneeStr)) {
+            return res
+              .status(400)
+              .json({ message: 'Invalid target team member ID.' });
+          }
           const targetUser = await User.findById(nextAssigneeStr);
           if (!targetUser) {
             return res
@@ -644,6 +783,7 @@ router.patch('/:id', protect, async (req, res) => {
     }
 
     if (changes.length > 0) {
+      ticket.lastUpdatedByRole = normalizeActorRole(req.user.role, 'EXECUTIVE');
       ticket.replies.push({
         senderName: req.user.name,
         senderRole:
@@ -670,6 +810,9 @@ router.patch('/:id', protect, async (req, res) => {
 // PATCH /api/tickets/:id/claim — Executive claims an unassigned department doubt
 router.patch('/:id/claim', protect, async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid ticket ID.' });
+    }
     const ticket = await Ticket.findById(req.params.id);
     if (!ticket) {
       return res.status(404).json({ message: 'Ticket not found.' });
@@ -689,6 +832,7 @@ router.patch('/:id/claim', protect, async (req, res) => {
     }
 
     ticket.assignedTo = req.user._id;
+    ticket.lastUpdatedByRole = normalizeActorRole(req.user.role, 'EXECUTIVE');
     if (ticket.status === 'Open') ticket.status = 'In Progress';
     ticket.replies.push({
       senderName: req.user.name,
@@ -713,8 +857,11 @@ router.patch('/:id/claim', protect, async (req, res) => {
 // PATCH /api/tickets/:id/status — Update ticket status
 router.patch('/:id/status', protect, async (req, res) => {
   try {
-    const { status } = req.body;
-    if (!ALLOWED_STATUSES.includes(status)) {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid ticket ID.' });
+    }
+    const normalizedStatus = normalizeTicketStatus(req.body?.status);
+    if (!normalizedStatus) {
       return res.status(400).json({ message: 'Invalid ticket status.' });
     }
 
@@ -730,14 +877,17 @@ router.patch('/:id/status', protect, async (req, res) => {
     }
 
     const prevStatus = ticket.status;
-    ticket.status = status;
-    ticket.resolvedAt = isSolvedStatus(status) ? new Date() : null;
+    ticket.status = normalizedStatus;
+    ticket.lastUpdatedByRole = normalizeActorRole(req.user.role, 'EXECUTIVE');
+    ticket.resolvedAt = isSolvedStatus(normalizedStatus)
+      ? ticket.resolvedAt || new Date()
+      : null;
     ticket.replies.push({
       senderName: req.user.name,
       senderRole: req.user.role === 'ADMIN' ? 'HOD / Admin' : req.user.department,
       isInternal: true,
       isSystem: true,
-      message: `Status changed from ${prevStatus} to ${status}.`,
+      message: `Status changed from ${prevStatus} to ${normalizedStatus}.`,
     });
     await ticket.save();
 
@@ -756,6 +906,9 @@ router.patch('/:id/status', protect, async (req, res) => {
 // PATCH /api/tickets/:id/assign — Admin assigns/reassigns a doubt
 router.patch('/:id/assign', protect, adminOnly, async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid ticket ID.' });
+    }
     const { assignedTo } = req.body;
     const ticket = await Ticket.findById(req.params.id);
     if (!ticket) {
@@ -764,6 +917,11 @@ router.patch('/:id/assign', protect, adminOnly, async (req, res) => {
 
     let assigneeName = 'Unassigned';
     if (assignedTo) {
+      if (!isValidObjectId(assignedTo)) {
+        return res
+          .status(400)
+          .json({ message: 'Invalid target team member ID.' });
+      }
       const targetUser = await User.findById(assignedTo);
       if (!targetUser) {
         return res
@@ -776,6 +934,7 @@ router.patch('/:id/assign', protect, adminOnly, async (req, res) => {
       ticket.assignedTo = null;
     }
 
+    ticket.lastUpdatedByRole = 'ADMIN';
     ticket.replies.push({
       senderName: req.user.name,
       senderRole: 'HOD / Admin',
@@ -800,6 +959,9 @@ router.patch('/:id/assign', protect, adminOnly, async (req, res) => {
 // POST /api/tickets/:id/replies — Add solution reply or internal note
 router.post('/:id/replies', protect, async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid ticket ID.' });
+    }
     const { message, isInternal = false, markResolved = false } = req.body;
     if (!message?.trim()) {
       return res.status(400).json({ message: 'Reply message is required.' });
@@ -816,6 +978,7 @@ router.post('/:id/replies', protect, async (req, res) => {
       });
     }
 
+    ticket.lastUpdatedByRole = normalizeActorRole(req.user.role, 'EXECUTIVE');
     ticket.replies.push({
       senderName: req.user.name,
       senderRole: req.user.role === 'ADMIN' ? 'ADMIN' : 'EXECUTIVE',
@@ -845,6 +1008,87 @@ router.post('/:id/replies', protect, async (req, res) => {
     return res
       .status(500)
       .json({ message: err.message || 'Failed to post reply.' });
+  }
+});
+
+// POST /api/tickets/bulk-delete — Bulk delete student doubts authorized for the current user
+router.post('/bulk-delete', protect, async (req, res) => {
+  try {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const validIds = [...new Set(rawIds.map((id) => String(id)).filter(isValidObjectId))];
+    if (validIds.length === 0) {
+      return res
+        .status(400)
+        .json({ message: 'Please select at least one valid student doubt to delete.' });
+    }
+
+    const foundTickets = await Ticket.find({ _id: { $in: validIds } });
+    if (foundTickets.length === 0) {
+      return res.status(404).json({ message: 'No matching student doubts found.' });
+    }
+
+    const allowedIds = foundTickets
+      .filter((t) => canModifyTicket(t, req.user))
+      .map((t) => t._id);
+
+    if (allowedIds.length === 0) {
+      return res.status(403).json({
+        message: 'You do not have permission to delete the selected student doubts.',
+      });
+    }
+
+    const result = await Ticket.deleteMany({ _id: { $in: allowedIds } });
+    notifyWebhook('ticket.bulk_deleted', {
+      deletedIds: allowedIds,
+      deletedCount: result.deletedCount,
+      deletedBy: req.user.name,
+    });
+
+    return res.json({
+      deletedCount: result.deletedCount,
+      deletedIds: allowedIds.map((id) => String(id)),
+      skippedCount: foundTickets.length - allowedIds.length,
+    });
+  } catch (err) {
+    return res
+      .status(500)
+      .json({ message: err.message || 'Failed to delete selected student doubts.' });
+  }
+});
+
+// DELETE /api/tickets/:id — Delete a single student doubt
+router.delete('/:id', protect, async (req, res) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid ticket ID.' });
+    }
+
+    const ticket = await Ticket.findById(req.params.id);
+    if (!ticket) {
+      return res.status(404).json({ message: 'Ticket not found.' });
+    }
+
+    if (!canModifyTicket(ticket, req.user)) {
+      return res.status(403).json({
+        message: 'You do not have permission to delete this student doubt.',
+      });
+    }
+
+    await Ticket.deleteOne({ _id: ticket._id });
+    notifyWebhook('ticket.deleted', {
+      ticketId: String(ticket._id),
+      ticketCode: ticket.ticketCode,
+      deletedBy: req.user.name,
+    });
+
+    return res.json({
+      deletedId: String(ticket._id),
+      message: `Student doubt ${ticket.ticketCode} deleted.`,
+    });
+  } catch (err) {
+    return res
+      .status(500)
+      .json({ message: err.message || 'Failed to delete student doubt.' });
   }
 });
 

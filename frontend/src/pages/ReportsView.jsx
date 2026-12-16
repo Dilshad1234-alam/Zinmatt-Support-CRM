@@ -684,8 +684,8 @@ export default function ReportsView({
                   <th className="px-5 py-3 text-[12px] font-semibold text-slate-600">
                     Date (IST)
                   </th>
-                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
-                    Logged
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Total Doubts
                   </th>
                   <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
                     Solved
@@ -784,8 +784,8 @@ export default function ReportsView({
                   <th className="px-5 py-3 text-[12px] font-semibold text-slate-600">
                     Department
                   </th>
-                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
-                    Logged
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Total Doubts
                   </th>
                   <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
                     Share
@@ -879,8 +879,8 @@ export default function ReportsView({
                   <th className="px-5 py-3 text-[12px] font-semibold text-slate-600">
                     Batch
                   </th>
-                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
-                    Logged
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Total Doubts
                   </th>
                   <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
                     Solved
@@ -981,8 +981,8 @@ export default function ReportsView({
                   <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
                     Department
                   </th>
-                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
-                    Logged
+                  <th className="px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap">
+                    Total Doubts
                   </th>
                   <th className="px-4 py-3 text-[12px] font-semibold text-slate-600">
                     Solved

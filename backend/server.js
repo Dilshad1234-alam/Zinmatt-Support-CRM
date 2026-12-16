@@ -9,11 +9,29 @@ import authRoutes from './routes/authRoutes.js';
 import ticketRoutes from './routes/ticketRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import User from './models/User.js';
+import Ticket from './models/Ticket.js';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
-const MONGODB_URI =
-  process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/zinmatt_support_crm';
+const DEFAULT_DB_NAME = (process.env.MONGODB_DB_NAME || 'zinmatt_crm').trim();
+const MONGODB_URI = (
+  process.env.MONGODB_URI || `mongodb://127.0.0.1:27017/${DEFAULT_DB_NAME}`
+).trim();
+
+function resolveDbName(uri) {
+  if (process.env.MONGODB_DB_NAME?.trim()) {
+    return process.env.MONGODB_DB_NAME.trim();
+  }
+  try {
+    const parsed = new URL(uri);
+    const pathname = parsed.pathname.replace(/^\/+/, '').trim();
+    return pathname || DEFAULT_DB_NAME;
+  } catch {
+    return DEFAULT_DB_NAME;
+  }
+}
+
+const TARGET_DB_NAME = resolveDbName(MONGODB_URI);
 
 const allowedOrigins = new Set(
   [
@@ -74,10 +92,12 @@ function isSrvDnsError(err) {
 }
 
 async function connectWithSrvFallback() {
+  const connectOptions = {
+    serverSelectionTimeoutMS: 10000,
+    dbName: TARGET_DB_NAME,
+  };
   try {
-    return await mongoose.connect(MONGODB_URI, {
-      serverSelectionTimeoutMS: 10000,
-    });
+    return await mongoose.connect(MONGODB_URI, connectOptions);
   } catch (err) {
     if (
       !usedPublicDnsFallback &&
@@ -89,9 +109,7 @@ async function connectWithSrvFallback() {
         `MongoDB SRV DNS lookup failed (${err.message}). Retrying with public DNS (8.8.8.8, 1.1.1.1)...`
       );
       dns.setServers(['8.8.8.8', '1.1.1.1']);
-      return await mongoose.connect(MONGODB_URI, {
-        serverSelectionTimeoutMS: 10000,
-      });
+      return await mongoose.connect(MONGODB_URI, connectOptions);
     }
     throw err;
   }
@@ -111,6 +129,16 @@ async function connectToDatabase() {
           if (dropped.length > 0) {
             console.log('Dropped legacy unique user indexes:', dropped.join(', '));
           }
+          const normalizedUsers = await User.normalizeUsersConsistency();
+          if (normalizedUsers > 0) {
+            console.log(`Normalized ${normalizedUsers} user document(s) in ${TARGET_DB_NAME}`);
+          }
+          const backfilledTickets = await Ticket.backfillRoleMetadata();
+          if (backfilledTickets > 0) {
+            console.log(`Backfilled role metadata on ${backfilledTickets} ticket(s) in ${TARGET_DB_NAME}`);
+          }
+          await Ticket.syncCounterWithExistingTickets();
+          await Promise.all([User.createIndexes(), Ticket.createIndexes()]);
         }
         return conn;
       })
@@ -137,6 +165,7 @@ app.get('/api/health', async (_req, res) => {
   res.json({
     ok: true,
     service: 'Zinmatt Support CRM API',
+    dbName: mongoose.connection.name || TARGET_DB_NAME,
     dbState: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
   });
 });

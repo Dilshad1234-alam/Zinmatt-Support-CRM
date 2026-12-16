@@ -11,12 +11,17 @@ import {
   CheckCircle2,
   Clock,
   CalendarCheck2,
+  ArrowLeft,
 } from 'lucide-react';
+import BulkActionBar from '../components/BulkActionBar';
 import {
   STATUS_PILL_STYLES,
+  TICKET_SOURCE_OPTIONS,
   TIME_PERIOD_OPTIONS,
   buildMobileCountMap,
   countUniqueStudents,
+  getAvatarColors,
+  getInitials,
   getTicketBatchLabel,
   getTicketForwardLabel,
   getTicketResponseLabel,
@@ -26,8 +31,10 @@ import {
   isSolvedStatus,
   isSolvedTodayIST,
   matchesMobileQuery,
+  matchesTicketSource,
   matchesTimePeriodIST,
   normalizeMobileKey,
+  ticketBelongsToMember,
 } from '../data/constants';
 
 const QUICK_PERIOD_PILLS = [
@@ -40,11 +47,21 @@ const QUICK_PERIOD_PILLS = [
 export default function TicketDatabaseView({
   tickets,
   teamMembers = [],
+  currentUser = null,
+  viewingMember = null,
+  onExitMemberPortal,
   globalSearch,
-  onBulkStatusChange,
+  onBulkMarkSolved,
+  onBulkDelete,
   onManageTicket,
 }) {
+  const isAdmin = currentUser?.role === 'ADMIN';
+  const isMemberScoped = !isAdmin || Boolean(viewingMember);
+  const scopedMember = viewingMember || (!isAdmin ? currentUser : null);
+  const showAdminOrgControls = isAdmin && !viewingMember;
+
   const [segmentTab, setSegmentTab] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState('ALL');
   const [mobileFilter, setMobileFilter] = useState('');
   const [timePeriod, setTimePeriod] = useState('ALL');
   const [localSearch, setLocalSearch] = useState('');
@@ -54,22 +71,39 @@ export default function TicketDatabaseView({
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [page, setPage] = useState(1);
 
-  const mobileCountMap = useMemo(() => buildMobileCountMap(tickets), [tickets]);
-  const batchOptions = useMemo(() => getUniqueBatches(tickets), [tickets]);
+  const scopedBaseTickets = useMemo(() => {
+    if (!isMemberScoped || !scopedMember) return tickets;
+    return tickets.filter((t) => ticketBelongsToMember(t, scopedMember));
+  }, [tickets, isMemberScoped, scopedMember]);
+
+  const mobileCountMap = useMemo(
+    () => buildMobileCountMap(scopedBaseTickets),
+    [scopedBaseTickets]
+  );
+  const batchOptions = useMemo(
+    () => getUniqueBatches(scopedBaseTickets),
+    [scopedBaseTickets]
+  );
 
   const counts = useMemo(() => {
-    const active = tickets.filter((t) => !isSolvedStatus(t.status)).length;
-    const unassigned = tickets.filter((t) => !t.assignedTo).length;
-    const high = tickets.filter(
+    const active = scopedBaseTickets.filter(
+      (t) => !isSolvedStatus(t.status)
+    ).length;
+    const unassigned = scopedBaseTickets.filter((t) => !t.assignedTo).length;
+    const high = scopedBaseTickets.filter(
       (t) => t.priority === 'High' || t.priority === 'Urgent'
     ).length;
-    const overdue = tickets.filter((t) => t.status === 'Overdue').length;
-    const resolved = tickets.filter((t) => isSolvedStatus(t.status)).length;
+    const overdue = scopedBaseTickets.filter(
+      (t) => t.status === 'Overdue'
+    ).length;
+    const resolved = scopedBaseTickets.filter((t) =>
+      isSolvedStatus(t.status)
+    ).length;
     return { active, unassigned, high, overdue, resolved };
-  }, [tickets]);
+  }, [scopedBaseTickets]);
 
   const segmentTabs = [
-    { id: 'all', label: `All Records (${tickets.length})` },
+    { id: 'all', label: `All Records (${scopedBaseTickets.length})` },
     { id: 'active', label: `Active Follow-ups (${counts.active})` },
     { id: 'unassigned', label: `Unassigned (${counts.unassigned})` },
     { id: 'overdue', label: `Overdue (${counts.overdue})` },
@@ -78,7 +112,7 @@ export default function TicketDatabaseView({
 
   const filteredTickets = useMemo(() => {
     const q = `${globalSearch} ${localSearch}`.trim().toLowerCase();
-    return tickets.filter((t) => {
+    return scopedBaseTickets.filter((t) => {
       const assigneeId = String(t.assignedTo?._id || t.assignedTo?.id || '');
       if (segmentTab === 'active' && isSolvedStatus(t.status)) return false;
       if (segmentTab === 'unassigned' && assigneeId) return false;
@@ -95,13 +129,16 @@ export default function TicketDatabaseView({
       if (batchFilter !== 'ALL' && getTicketBatchLabel(t) !== batchFilter) {
         return false;
       }
+      if (showAdminOrgControls && !matchesTicketSource(t, sourceFilter)) {
+        return false;
+      }
       if (!matchesTimePeriodIST(t, timePeriod)) {
         return false;
       }
       if (mobileFilter.trim() && !matchesMobileQuery(t.studentPhone, mobileFilter)) {
         return false;
       }
-      if (assigneeFilter !== 'ALL') {
+      if (showAdminOrgControls && assigneeFilter !== 'ALL') {
         if (assigneeFilter === 'UNASSIGNED' && assigneeId) return false;
         if (assigneeFilter !== 'UNASSIGNED' && assigneeId !== assigneeFilter) {
           return false;
@@ -139,8 +176,10 @@ export default function TicketDatabaseView({
       return true;
     });
   }, [
-    tickets,
+    scopedBaseTickets,
+    showAdminOrgControls,
     segmentTab,
+    sourceFilter,
     timePeriod,
     batchFilter,
     mobileFilter,
@@ -150,7 +189,12 @@ export default function TicketDatabaseView({
   ]);
 
   const periodSummary = useMemo(() => {
-    const inPeriod = tickets.filter((t) => matchesTimePeriodIST(t, timePeriod));
+    const sourceFiltered = showAdminOrgControls
+      ? scopedBaseTickets.filter((t) => matchesTicketSource(t, sourceFilter))
+      : scopedBaseTickets;
+    const inPeriod = sourceFiltered.filter((t) =>
+      matchesTimePeriodIST(t, timePeriod)
+    );
     const uniqueStudents = countUniqueStudents(inPeriod);
     const totalDoubts = inPeriod.length;
     const solvedCount = inPeriod.filter((t) => isSolvedStatus(t.status)).length;
@@ -158,7 +202,9 @@ export default function TicketDatabaseView({
     const solvedPct =
       totalDoubts > 0 ? Math.round((solvedCount / totalDoubts) * 100) : 0;
 
-    const solvedTodayTickets = tickets.filter((t) => isSolvedTodayIST(t));
+    const solvedTodayTickets = sourceFiltered.filter((t) =>
+      isSolvedTodayIST(t)
+    );
     const todaySolvedDoubtsCount = solvedTodayTickets.length;
     const todaySolvedStudentsCount = countUniqueStudents(solvedTodayTickets);
 
@@ -171,7 +217,7 @@ export default function TicketDatabaseView({
       todaySolvedDoubtsCount,
       todaySolvedStudentsCount,
     };
-  }, [tickets, timePeriod]);
+  }, [scopedBaseTickets, showAdminOrgControls, sourceFilter, timePeriod]);
 
   const totalPages = Math.max(1, Math.ceil(filteredTickets.length / rowsPerPage));
   const safePage = Math.min(page, totalPages);
@@ -181,30 +227,30 @@ export default function TicketDatabaseView({
     startIndex + rowsPerPage
   );
 
+  const selectedTickets = useMemo(
+    () => filteredTickets.filter((t) => selectedIds.includes(t._id)),
+    [filteredTickets, selectedIds]
+  );
+
   const allPageSelected =
     paginatedRows.length > 0 &&
     paginatedRows.every((t) => selectedIds.includes(t._id));
 
   const toggleSelectAll = () => {
-    if (allPageSelected) setSelectedIds([]);
-    else setSelectedIds(paginatedRows.map((t) => t._id));
+    if (allPageSelected) {
+      const pageIds = new Set(paginatedRows.map((t) => t._id));
+      setSelectedIds((prev) => prev.filter((id) => !pageIds.has(id)));
+    } else {
+      setSelectedIds((prev) => [
+        ...new Set([...prev, ...paginatedRows.map((t) => t._id)]),
+      ]);
+    }
   };
 
   const toggleRow = (id) => {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
-  };
-
-  const handleBulkAction = async (nextStatus) => {
-    if (!nextStatus) return;
-    const targets =
-      selectedIds.length > 0
-        ? selectedIds
-        : paginatedRows.slice(0, 1).map((t) => t._id);
-    if (targets.length === 0) return;
-    await onBulkStatusChange(targets, nextStatus);
-    setSelectedIds([]);
   };
 
   const handleExportCsv = () => {
@@ -255,24 +301,66 @@ export default function TicketDatabaseView({
 
   const hasFilters =
     segmentTab !== 'all' ||
+    (showAdminOrgControls && sourceFilter !== 'ALL') ||
     mobileFilter.trim() !== '' ||
     timePeriod !== 'ALL' ||
     localSearch.trim() !== '' ||
     batchFilter !== 'ALL' ||
-    assigneeFilter !== 'ALL';
+    (showAdminOrgControls && assigneeFilter !== 'ALL');
+
+  const previewAvatar = viewingMember
+    ? getAvatarColors(viewingMember.email || viewingMember.name)
+    : null;
 
   const resetFilters = () => {
     setSegmentTab('all');
+    setSourceFilter('ALL');
     setMobileFilter('');
     setTimePeriod('ALL');
     setLocalSearch('');
     setBatchFilter('ALL');
     setAssigneeFilter('ALL');
+    setSelectedIds([]);
     setPage(1);
   };
 
   return (
     <div className="space-y-4">
+      {viewingMember && (
+        <div className="rounded-2xl border border-[#FDBA8C] bg-[#FFF8F3] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span
+              style={{
+                backgroundColor: previewAvatar?.bg,
+                color: previewAvatar?.text,
+              }}
+              className="h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
+            >
+              {getInitials(viewingMember.name)}
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-[#111827] truncate">
+                Viewing Portal: {viewingMember.name} &middot;{' '}
+                {viewingMember.department || 'Support Team'}
+              </div>
+              <div className="text-xs text-gray-600 truncate">
+                Showing only {viewingMember.name}&apos;s own student doubts
+              </div>
+            </div>
+          </div>
+          {onExitMemberPortal && (
+            <button
+              type="button"
+              onClick={onExitMemberPortal}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white hover:bg-gray-50 px-3.5 py-2 text-xs font-semibold text-[#111827] transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Team</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Top Strip: Count + Live Sync + Period Toggle (All Time / Today / Week / Month) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
@@ -284,9 +372,9 @@ export default function TicketDatabaseView({
             <span className="h-1.5 w-1.5 rounded-full bg-[#FB7336]" />
             Live Sync
           </span>
-          {selectedIds.length > 0 && (
+          {selectedTickets.length > 0 && (
             <span className="rounded-full bg-[#FFF4EC] border border-[#FDBA8C] px-3 py-0.5 text-xs font-semibold text-[#C2410C]">
-              {selectedIds.length} selected
+              {selectedTickets.length} selected
             </span>
           )}
         </div>
@@ -488,6 +576,27 @@ export default function TicketDatabaseView({
               <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
             </div>
 
+            {showAdminOrgControls && (
+              <div className="relative shrink-0">
+                <select
+                  value={sourceFilter}
+                  onChange={(e) => {
+                    setSourceFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  aria-label="Filter by Source (Team vs HOD)"
+                  className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-1.5 text-xs font-medium text-gray-700 cursor-pointer whitespace-nowrap"
+                >
+                  {TICKET_SOURCE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+            )}
+
             <div className="relative shrink-0">
               <select
                 value={batchFilter}
@@ -508,30 +617,33 @@ export default function TicketDatabaseView({
               <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
             </div>
 
-            <div className="relative shrink-0">
-              <select
-                value={assigneeFilter}
-                onChange={(e) => {
-                  setAssigneeFilter(e.target.value);
-                  setPage(1);
-                }}
-                aria-label="Filter by Executive"
-                className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-1.5 text-xs font-medium text-gray-700 cursor-pointer whitespace-nowrap"
-              >
-                <option value="ALL">Executive: All</option>
-                <option value="UNASSIGNED">Executive: Unassigned</option>
-                {teamMembers
-                  .filter(
-                    (m) => String(m.role || '').toUpperCase() !== 'ADMIN'
-                  )
-                  .map((m) => (
-                    <option key={m._id} value={m._id}>
-                      Executive: {m.name}
-                    </option>
-                  ))}
-              </select>
-              <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
+            {showAdminOrgControls && (
+              <div className="relative shrink-0">
+                <select
+                  value={assigneeFilter}
+                  onChange={(e) => {
+                    setAssigneeFilter(e.target.value);
+                    setSelectedIds([]);
+                    setPage(1);
+                  }}
+                  aria-label="Filter by Executive"
+                  className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-1.5 text-xs font-medium text-gray-700 cursor-pointer whitespace-nowrap"
+                >
+                  <option value="ALL">Executive: All</option>
+                  <option value="UNASSIGNED">Executive: Unassigned</option>
+                  {teamMembers
+                    .filter(
+                      (m) => String(m.role || '').toUpperCase() !== 'ADMIN'
+                    )
+                    .map((m) => (
+                      <option key={m._id} value={m._id}>
+                        Executive: {m.name}
+                      </option>
+                    ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+            )}
 
             <div className="relative w-48 shrink-0">
               <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -556,26 +668,6 @@ export default function TicketDatabaseView({
               <span>Export CSV</span>
             </button>
 
-            <div className="relative shrink-0">
-              <select
-                defaultValue=""
-                onChange={(e) => {
-                  handleBulkAction(e.target.value);
-                  e.target.value = '';
-                }}
-                aria-label="Bulk Actions"
-                className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 cursor-pointer whitespace-nowrap"
-              >
-                <option value="" disabled>
-                  Bulk Actions
-                </option>
-                <option value="Solved">Mark Solved</option>
-                <option value="Pending">Mark Pending</option>
-                <option value="In Progress">Mark In Progress</option>
-              </select>
-              <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
-
             {hasFilters && (
               <button
                 type="button"
@@ -588,6 +680,18 @@ export default function TicketDatabaseView({
             )}
           </div>
         </div>
+
+        {/* Contextual Bulk Action Bar (shown only when rows are selected) */}
+        {selectedTickets.length > 0 && (
+          <div className="px-4 sm:px-5 py-3 border-b border-[#E5E7EB] bg-white">
+            <BulkActionBar
+              selectedTickets={selectedTickets}
+              onMarkSolved={onBulkMarkSolved}
+              onDeleteSelected={onBulkDelete}
+              onClearSelection={() => setSelectedIds([])}
+            />
+          </div>
+        )}
 
         {/* Extended 9-Column Table */}
         <div className="overflow-x-auto">

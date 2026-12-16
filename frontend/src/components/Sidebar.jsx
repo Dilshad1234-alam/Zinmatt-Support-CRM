@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import {
-  Search,
   Plus,
   X,
   ChevronDown,
@@ -53,8 +52,6 @@ export default function Sidebar({
   activeSubSection,
   isAdmin = false,
   currentUser,
-  searchQuery,
-  onSearchChange,
   onNavigate,
   onOpenCreateModal,
   onOpenSettings,
@@ -62,26 +59,9 @@ export default function Sidebar({
   isOpen,
   onClose,
 }) {
-  const searchRef = useRef(null);
   const [openGroup, setOpenGroup] = useState(() =>
     getInitialOpenGroup(activeView)
   );
-
-  useEffect(() => {
-    function handleKeyDown(e) {
-      if (
-        e.key === '/' &&
-        document.activeElement?.tagName !== 'INPUT' &&
-        document.activeElement?.tagName !== 'TEXTAREA' &&
-        document.activeElement?.tagName !== 'SELECT'
-      ) {
-        e.preventDefault();
-        searchRef.current?.focus();
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
 
   const isAllTicketsGroupActive =
     activeView === 'all-tickets' || activeView === 'ticket-database';
@@ -146,26 +126,8 @@ export default function Sidebar({
         </button>
       </div>
 
-      {/* Quick Search */}
-      <div className="px-3.5 pt-3.5 pb-3">
-        <div className="relative">
-          <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            ref={searchRef}
-            type="text"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Quick search..."
-            className="w-full rounded-xl border border-[#E5E7EB] bg-white pl-9 pr-8 py-2 text-xs text-gray-800 placeholder:text-gray-400 focus:border-[#FB7336] focus:outline-none focus:ring-2 focus:ring-[#FB7336]/15 transition-colors"
-          />
-          <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-gray-400 border border-[#E5E7EB] bg-gray-50 rounded px-1.5 py-0.5 leading-none pointer-events-none">
-            /
-          </span>
-        </div>
-      </div>
-
       {/* Clean Collapsible Navigation */}
-      <nav className="flex-1 overflow-y-auto px-3 pb-3 space-y-1.5">
+      <nav className="flex-1 overflow-y-auto px-3 pt-3.5 pb-3 space-y-1.5">
         {/* Overview Dashboard (Admin Only) */}
         {isAdmin && (
           <button

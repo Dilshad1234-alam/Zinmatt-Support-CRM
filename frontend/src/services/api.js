@@ -118,6 +118,14 @@ export const api = {
     return callApi(http.post(`/tickets/${ticketId}/replies`, payload));
   },
 
+  deleteTicket(ticketId) {
+    return callApi(http.delete(`/tickets/${ticketId}`));
+  },
+
+  bulkDeleteTickets(ids) {
+    return callApi(http.post('/tickets/bulk-delete', { ids }));
+  },
+
   // Admin Master Portal endpoints
   getAdminOverview() {
     return callApi(http.get('/admin/overview'));

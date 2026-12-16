@@ -12,6 +12,7 @@ import {
   Plus,
   CalendarDays,
 } from 'lucide-react';
+import BulkActionBar from '../components/BulkActionBar';
 import {
   STATUS_PILL_STYLES,
   TIME_PERIOD_OPTIONS,
@@ -27,6 +28,7 @@ import {
   matchesMobileQuery,
   matchesTimePeriodIST,
   normalizeMobileKey,
+  ticketBelongsToMember,
 } from '../data/constants';
 
 function isForwardedTicket(ticket) {
@@ -80,6 +82,8 @@ export default function MyTicketsView({
   globalSearch,
   onOpenCreateModal,
   onSelectTicket,
+  onBulkMarkSolved,
+  onBulkDelete,
   onOpenFullQueue,
 }) {
   const subFilter = activeTab || 'all';
@@ -87,42 +91,20 @@ export default function MyTicketsView({
   const [selectedDateKey, setSelectedDateKey] = useState(null);
   const [batchFilter, setBatchFilter] = useState('ALL');
   const [mobileFilter, setMobileFilter] = useState('');
+  const [selectedIds, setSelectedIds] = useState([]);
   const todayKeyIST = getISTDateKey(new Date());
   const effectiveUser = viewingMember || currentUser;
-  const targetUserId = String(effectiveUser?._id || effectiveUser?.id || '');
-  const targetUserNameLower = String(effectiveUser?.name || '')
-    .trim()
-    .toLowerCase();
   const isMemberPortalPreview = Boolean(viewingMember);
-  const isAdmin = currentUser?.role === 'ADMIN';
 
-  const mobileCountMap = useMemo(() => buildMobileCountMap(tickets), [tickets]);
+  const myLoggedAll = useMemo(
+    () => tickets.filter((t) => ticketBelongsToMember(t, effectiveUser)),
+    [tickets, effectiveUser]
+  );
 
-  const myLoggedAll = useMemo(() => {
-    const mine = tickets.filter((t) => {
-      const assignedId = String(t.assignedTo?._id || t.assignedTo?.id || '');
-      const createdId = String(t.createdBy?._id || t.createdBy || '');
-      const firstReplySender = String(t.replies?.[0]?.senderName || '')
-        .trim()
-        .toLowerCase();
-      return (
-        assignedId === targetUserId ||
-        createdId === targetUserId ||
-        (Boolean(targetUserNameLower) &&
-          !assignedId &&
-          !createdId &&
-          firstReplySender === targetUserNameLower)
-      );
-    });
-    if (isMemberPortalPreview) return mine;
-    return isAdmin && mine.length === 0 ? tickets : mine;
-  }, [
-    tickets,
-    targetUserId,
-    targetUserNameLower,
-    isMemberPortalPreview,
-    isAdmin,
-  ]);
+  const mobileCountMap = useMemo(
+    () => buildMobileCountMap(myLoggedAll),
+    [myLoggedAll]
+  );
 
   // Active time-scoped slice (Today by default, or clicked Day row, or selected Week/Month/All Time)
   const scopedTickets = useMemo(() => {
@@ -242,6 +224,27 @@ export default function MyTicketsView({
     setTimePeriod('DAY');
     setBatchFilter('ALL');
     setMobileFilter('');
+    setSelectedIds([]);
+  };
+
+  const selectedTickets = useMemo(
+    () => visibleTickets.filter((t) => selectedIds.includes(t._id)),
+    [visibleTickets, selectedIds]
+  );
+
+  const allSelected =
+    visibleTickets.length > 0 &&
+    selectedTickets.length === visibleTickets.length;
+
+  const toggleAll = () => {
+    if (allSelected) setSelectedIds([]);
+    else setSelectedIds(visibleTickets.map((t) => t._id));
+  };
+
+  const toggleRow = (id) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
   };
 
   const activeScopeHeading = selectedDayMeta
@@ -409,7 +412,10 @@ export default function MyTicketsView({
               <button
                 key={pill.id}
                 type="button"
-                onClick={() => onChangeTab(pill.id)}
+                onClick={() => {
+                  onChangeTab(pill.id);
+                  setSelectedIds([]);
+                }}
                 className={`rounded-full px-4 py-1.5 text-xs font-medium whitespace-nowrap transition-all cursor-pointer border ${
                   active
                     ? 'brand-gradient border-transparent text-white font-semibold shadow-xs'
@@ -428,7 +434,10 @@ export default function MyTicketsView({
             <input
               type="tel"
               value={mobileFilter}
-              onChange={(e) => setMobileFilter(e.target.value)}
+              onChange={(e) => {
+                setMobileFilter(e.target.value);
+                setSelectedIds([]);
+              }}
               placeholder="Filter by mobile..."
               aria-label="Filter by student mobile number"
               className="w-full rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-6 py-1.5 text-xs text-gray-800 placeholder:text-gray-400 focus:border-[#FB7336] focus:outline-none focus:ring-2 focus:ring-[#FB7336]/15 tabular-nums"
@@ -451,6 +460,7 @@ export default function MyTicketsView({
               onChange={(e) => {
                 setSelectedDateKey(null);
                 setTimePeriod(e.target.value);
+                setSelectedIds([]);
               }}
               aria-label="Filter by Time Period"
               className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
@@ -467,7 +477,10 @@ export default function MyTicketsView({
           <div className="relative shrink-0">
             <select
               value={batchFilter}
-              onChange={(e) => setBatchFilter(e.target.value)}
+              onChange={(e) => {
+                setBatchFilter(e.target.value);
+                setSelectedIds([]);
+              }}
               aria-label="Filter by Batch"
               className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
             >
@@ -527,10 +540,31 @@ export default function MyTicketsView({
           </span>
         </div>
 
+        {/* Contextual Bulk Action Bar (shown only when rows are selected) */}
+        {selectedTickets.length > 0 && (
+          <div className="px-5 py-3 border-b border-[#E5E7EB] bg-white">
+            <BulkActionBar
+              selectedTickets={selectedTickets}
+              onMarkSolved={onBulkMarkSolved}
+              onDeleteSelected={onBulkDelete}
+              onClearSelection={() => setSelectedIds([])}
+            />
+          </div>
+        )}
+
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[1140px]">
+          <table className="w-full text-left border-collapse min-w-[1180px]">
             <thead>
               <tr className="border-b border-[#E5E7EB] bg-gray-50/60">
+                <th className="w-10 px-3.5 py-3.5 text-center">
+                  <input
+                    type="checkbox"
+                    checked={allSelected}
+                    onChange={toggleAll}
+                    aria-label="Select all student doubts"
+                    className="h-4 w-4 rounded border-gray-300 accent-[#FB7336] cursor-pointer"
+                  />
+                </th>
                 <th className="px-3.5 py-3.5 text-left text-[13px] font-semibold text-slate-600 whitespace-nowrap">
                   ID
                 </th>
@@ -564,7 +598,7 @@ export default function MyTicketsView({
               {visibleTickets.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={9}
+                    colSpan={10}
                     className="px-6 py-12 text-center text-[14px] text-gray-500"
                   >
                     No student doubts logged in this tab yet. Click{' '}
@@ -594,11 +628,26 @@ export default function MyTicketsView({
                     mobileCountMap.get(normalizeMobileKey(ticket.studentPhone)) ||
                     0;
 
+                  const checked = selectedIds.includes(ticket._id);
+
                   return (
                     <tr
                       key={ticket._id}
-                      className="bg-white hover:bg-gray-50/70 transition-colors"
+                      className={`transition-colors ${
+                        checked
+                          ? 'bg-[#FFF5EE]/40'
+                          : 'bg-white hover:bg-gray-50/70'
+                      }`}
                     >
+                      <td className="px-3.5 py-3.5 align-middle text-center">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleRow(ticket._id)}
+                          aria-label={`Select ${ticket.ticketCode}`}
+                          className="h-4 w-4 rounded border-gray-300 accent-[#FB7336] cursor-pointer"
+                        />
+                      </td>
                       <td className="px-3.5 py-3.5 align-middle text-left whitespace-nowrap text-[15px] font-semibold text-[#FB7336]">
                         {ticket.ticketCode}
                       </td>
@@ -700,7 +749,7 @@ export default function MyTicketsView({
             onClick={onOpenFullQueue}
             className="inline-flex items-center gap-1 text-xs font-semibold text-[#EA580C] hover:text-[#C2410C] cursor-pointer"
           >
-            <span>Open Department Queue</span>
+            <span>View All My Doubts</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>

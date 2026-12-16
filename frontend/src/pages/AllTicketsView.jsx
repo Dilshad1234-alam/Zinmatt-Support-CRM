@@ -11,23 +11,31 @@ import {
   CheckCircle2,
   Clock,
   CalendarCheck2,
+  ArrowLeft,
 } from 'lucide-react';
+import BulkActionBar from '../components/BulkActionBar';
 import {
   STATUSES,
   STATUS_PILL_STYLES,
+  TICKET_SOURCE_OPTIONS,
   TIME_PERIOD_OPTIONS,
   buildMobileCountMap,
   countUniqueStudents,
+  getAvatarColors,
+  getInitials,
   getTicketBatchLabel,
   getTicketForwardLabel,
   getTicketResponseLabel,
   getTicketSolutionText,
+  getTicketSourceRole,
   getUniqueBatches,
   isSolvedStatus,
   isSolvedTodayIST,
   matchesMobileQuery,
+  matchesTicketSource,
   matchesTimePeriodIST,
   normalizeMobileKey,
+  ticketBelongsToMember,
 } from '../data/constants';
 
 const QUICK_PERIOD_PILLS = [
@@ -51,6 +59,8 @@ export default function AllTicketsView({
   tickets,
   teamMembers = [],
   currentUser,
+  viewingMember = null,
+  onExitMemberPortal,
   activeFilterTab = 'all',
   onChangeFilterTab,
   globalSearch,
@@ -61,8 +71,11 @@ export default function AllTicketsView({
   onChangeStatus,
   onClaimTicket,
   onManageTicket,
+  onBulkMarkSolved,
+  onBulkDelete,
 }) {
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [sourceFilter, setSourceFilter] = useState('ALL');
   const [timePeriod, setTimePeriod] = useState('ALL');
   const [batchFilter, setBatchFilter] = useState('ALL');
   const [mobileFilter, setMobileFilter] = useState('');
@@ -71,8 +84,23 @@ export default function AllTicketsView({
   const [page, setPage] = useState(1);
 
   const isAdmin = currentUser?.role === 'ADMIN';
-  const mobileCountMap = useMemo(() => buildMobileCountMap(tickets), [tickets]);
-  const batchOptions = useMemo(() => getUniqueBatches(tickets), [tickets]);
+  const isMemberScoped = !isAdmin || Boolean(viewingMember);
+  const scopedMember = viewingMember || (!isAdmin ? currentUser : null);
+  const showAdminOrgControls = isAdmin && !viewingMember;
+
+  const scopedBaseTickets = useMemo(() => {
+    if (!isMemberScoped || !scopedMember) return tickets;
+    return tickets.filter((t) => ticketBelongsToMember(t, scopedMember));
+  }, [tickets, isMemberScoped, scopedMember]);
+
+  const mobileCountMap = useMemo(
+    () => buildMobileCountMap(scopedBaseTickets),
+    [scopedBaseTickets]
+  );
+  const batchOptions = useMemo(
+    () => getUniqueBatches(scopedBaseTickets),
+    [scopedBaseTickets]
+  );
 
   const executiveTeam = useMemo(
     () =>
@@ -86,7 +114,7 @@ export default function AllTicketsView({
 
   const filteredTickets = useMemo(() => {
     const q = `${globalSearch} ${localSearch}`.trim().toLowerCase();
-    return tickets.filter((t) => {
+    return scopedBaseTickets.filter((t) => {
       const assigneeId = String(t.assignedTo?._id || t.assignedTo?.id || '');
       const isForwarded =
         getTicketForwardLabel(t) !== 'None' ||
@@ -106,7 +134,7 @@ export default function AllTicketsView({
         return false;
       }
 
-      if (executiveFilter !== 'ALL') {
+      if (showAdminOrgControls && executiveFilter !== 'ALL') {
         if (executiveFilter === 'UNASSIGNED' && assigneeId) return false;
         if (executiveFilter !== 'UNASSIGNED' && assigneeId !== executiveFilter) {
           return false;
@@ -122,6 +150,9 @@ export default function AllTicketsView({
         }
       }
       if (batchFilter !== 'ALL' && getTicketBatchLabel(t) !== batchFilter) {
+        return false;
+      }
+      if (showAdminOrgControls && !matchesTicketSource(t, sourceFilter)) {
         return false;
       }
       if (!matchesTimePeriodIST(t, timePeriod)) {
@@ -158,10 +189,12 @@ export default function AllTicketsView({
       return true;
     });
   }, [
-    tickets,
+    scopedBaseTickets,
+    showAdminOrgControls,
     activeFilterTab,
     executiveFilter,
     statusFilter,
+    sourceFilter,
     timePeriod,
     batchFilter,
     mobileFilter,
@@ -170,7 +203,12 @@ export default function AllTicketsView({
   ]);
 
   const periodSummary = useMemo(() => {
-    const inPeriod = tickets.filter((t) => matchesTimePeriodIST(t, timePeriod));
+    const sourceFiltered = showAdminOrgControls
+      ? scopedBaseTickets.filter((t) => matchesTicketSource(t, sourceFilter))
+      : scopedBaseTickets;
+    const inPeriod = sourceFiltered.filter((t) =>
+      matchesTimePeriodIST(t, timePeriod)
+    );
     const uniqueStudents = countUniqueStudents(inPeriod);
     const totalDoubts = inPeriod.length;
     const solvedCount = inPeriod.filter((t) => isSolvedStatus(t.status)).length;
@@ -178,7 +216,9 @@ export default function AllTicketsView({
     const solvedPct =
       totalDoubts > 0 ? Math.round((solvedCount / totalDoubts) * 100) : 0;
 
-    const solvedTodayTickets = tickets.filter((t) => isSolvedTodayIST(t));
+    const solvedTodayTickets = sourceFiltered.filter((t) =>
+      isSolvedTodayIST(t)
+    );
     const todaySolvedDoubtsCount = solvedTodayTickets.length;
     const todaySolvedStudentsCount = countUniqueStudents(solvedTodayTickets);
 
@@ -191,7 +231,7 @@ export default function AllTicketsView({
       todaySolvedDoubtsCount,
       todaySolvedStudentsCount,
     };
-  }, [tickets, timePeriod]);
+  }, [scopedBaseTickets, showAdminOrgControls, sourceFilter, timePeriod]);
 
   const totalPages = Math.max(1, Math.ceil(filteredTickets.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -200,13 +240,24 @@ export default function AllTicketsView({
     safePage * PAGE_SIZE
   );
 
+  const selectedTickets = useMemo(
+    () => filteredTickets.filter((t) => selectedIds.includes(t._id)),
+    [filteredTickets, selectedIds]
+  );
+
   const allSelected =
     paginatedRows.length > 0 &&
     paginatedRows.every((t) => selectedIds.includes(t._id));
 
   const toggleAll = () => {
-    if (allSelected) setSelectedIds([]);
-    else setSelectedIds(paginatedRows.map((t) => t._id));
+    if (allSelected) {
+      const pageIds = new Set(paginatedRows.map((t) => t._id));
+      setSelectedIds((prev) => prev.filter((id) => !pageIds.has(id)));
+    } else {
+      setSelectedIds((prev) => [
+        ...new Set([...prev, ...paginatedRows.map((t) => t._id)]),
+      ]);
+    }
   };
 
   const toggleRow = (id) => {
@@ -217,26 +268,68 @@ export default function AllTicketsView({
 
   const hasFilters =
     activeFilterTab !== 'all' ||
-    executiveFilter !== 'ALL' ||
+    (showAdminOrgControls && executiveFilter !== 'ALL') ||
     statusFilter !== 'ALL' ||
+    (showAdminOrgControls && sourceFilter !== 'ALL') ||
     timePeriod !== 'ALL' ||
     batchFilter !== 'ALL' ||
     mobileFilter.trim() !== '' ||
     localSearch.trim() !== '';
 
+  const previewAvatar = viewingMember
+    ? getAvatarColors(viewingMember.email || viewingMember.name)
+    : null;
+
   const resetAll = () => {
     if (onChangeFilterTab) onChangeFilterTab('all');
-    onExecutiveFilterChange('ALL');
+    if (showAdminOrgControls) onExecutiveFilterChange('ALL');
     setStatusFilter('ALL');
+    setSourceFilter('ALL');
     setTimePeriod('ALL');
     setBatchFilter('ALL');
     setMobileFilter('');
     setLocalSearch('');
+    setSelectedIds([]);
     setPage(1);
   };
 
   return (
     <div className="space-y-4">
+      {viewingMember && (
+        <div className="rounded-2xl border border-[#FDBA8C] bg-[#FFF8F3] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span
+              style={{
+                backgroundColor: previewAvatar?.bg,
+                color: previewAvatar?.text,
+              }}
+              className="h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
+            >
+              {getInitials(viewingMember.name)}
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-[#111827] truncate">
+                Viewing Portal: {viewingMember.name} &middot;{' '}
+                {viewingMember.department || 'Support Team'}
+              </div>
+              <div className="text-xs text-gray-600 truncate">
+                Showing only {viewingMember.name}&apos;s own student doubts
+              </div>
+            </div>
+          </div>
+          {onExitMemberPortal && (
+            <button
+              type="button"
+              onClick={onExitMemberPortal}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white hover:bg-gray-50 px-3.5 py-2 text-xs font-semibold text-[#111827] transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Team</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Top Strip: Count Pill + Period Toggle (All Time / Today / Week / Month) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
@@ -259,6 +352,7 @@ export default function AllTicketsView({
                 type="button"
                 onClick={() => {
                   setTimePeriod(pill.value);
+                  setSelectedIds([]);
                   setPage(1);
                 }}
                 className={`rounded-lg px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
@@ -392,6 +486,7 @@ export default function AllTicketsView({
                   value={mobileFilter}
                   onChange={(e) => {
                     setMobileFilter(e.target.value);
+                    setSelectedIds([]);
                     setPage(1);
                   }}
                   placeholder="Filter by mobile..."
@@ -413,11 +508,34 @@ export default function AllTicketsView({
                 )}
               </div>
 
+              {showAdminOrgControls && (
+                <div className="relative shrink-0">
+                  <select
+                    value={sourceFilter}
+                    onChange={(e) => {
+                      setSourceFilter(e.target.value);
+                      setSelectedIds([]);
+                      setPage(1);
+                    }}
+                    aria-label="Filter by Source (Team vs HOD)"
+                    className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
+                  >
+                    {TICKET_SOURCE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+              )}
+
               <div className="relative shrink-0">
                 <select
                   value={timePeriod}
                   onChange={(e) => {
                     setTimePeriod(e.target.value);
+                    setSelectedIds([]);
                     setPage(1);
                   }}
                   aria-label="Filter by Time Period"
@@ -437,6 +555,7 @@ export default function AllTicketsView({
                   value={batchFilter}
                   onChange={(e) => {
                     setBatchFilter(e.target.value);
+                    setSelectedIds([]);
                     setPage(1);
                   }}
                   aria-label="Filter by Batch"
@@ -452,32 +571,36 @@ export default function AllTicketsView({
                 <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
 
-              <div className="relative shrink-0">
-                <select
-                  value={executiveFilter}
-                  onChange={(e) => {
-                    onExecutiveFilterChange(e.target.value);
-                    setPage(1);
-                  }}
-                  aria-label="Filter by Executive"
-                  className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
-                >
-                  <option value="ALL">Executive: All</option>
-                  <option value="UNASSIGNED">Executive: Unassigned</option>
-                  {executiveTeam.map((exec) => (
-                    <option key={exec._id} value={exec._id}>
-                      Executive: {exec.name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
+              {showAdminOrgControls && (
+                <div className="relative shrink-0">
+                  <select
+                    value={executiveFilter}
+                    onChange={(e) => {
+                      onExecutiveFilterChange(e.target.value);
+                      setSelectedIds([]);
+                      setPage(1);
+                    }}
+                    aria-label="Filter by Executive"
+                    className="appearance-none rounded-xl border border-[#E5E7EB] bg-white pl-3 pr-7 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-[#FB7336] focus:outline-none cursor-pointer whitespace-nowrap"
+                  >
+                    <option value="ALL">Executive: All</option>
+                    <option value="UNASSIGNED">Executive: Unassigned</option>
+                    {executiveTeam.map((exec) => (
+                      <option key={exec._id} value={exec._id}>
+                        Executive: {exec.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+              )}
 
               <div className="relative shrink-0">
                 <select
                   value={statusFilter}
                   onChange={(e) => {
                     setStatusFilter(e.target.value);
+                    setSelectedIds([]);
                     setPage(1);
                   }}
                   aria-label="Filter by Status"
@@ -512,6 +635,7 @@ export default function AllTicketsView({
                 value={localSearch}
                 onChange={(e) => {
                   setLocalSearch(e.target.value);
+                  setSelectedIds([]);
                   setPage(1);
                 }}
                 placeholder="Search ID, student, or problem..."
@@ -519,6 +643,17 @@ export default function AllTicketsView({
               />
             </div>
           </div>
+
+          {selectedTickets.length > 0 && (
+            <div className="mt-3">
+              <BulkActionBar
+                selectedTickets={selectedTickets}
+                onMarkSolved={onBulkMarkSolved}
+                onDeleteSelected={onBulkDelete}
+                onClearSelection={() => setSelectedIds([])}
+              />
+            </div>
+          )}
         </div>
 
         {/* Full-Width 9-Column Table */}
@@ -571,7 +706,7 @@ export default function AllTicketsView({
                     colSpan={10}
                     className="px-6 py-12 text-center text-[14px] text-gray-500"
                   >
-                    {tickets.length === 0
+                    {scopedBaseTickets.length === 0
                       ? 'No student doubts logged yet.'
                       : 'No student doubts match your current filters.'}
                   </td>
@@ -717,10 +852,17 @@ export default function AllTicketsView({
                       <td className="px-3.5 py-3.5 align-middle text-left whitespace-nowrap text-[14px]">
                         {isAdmin ? (
                           <div className="space-y-1">
-                            {forwardLabel !== 'None' && (
+                            {forwardLabel !== 'None' ? (
                               <span className="inline-flex items-center rounded-full border border-[#FDBA8C]/80 bg-[#FFF4EC] px-2.5 py-0.5 text-[12px] font-semibold text-[#C2410C]">
                                 → {forwardLabel}
                               </span>
+                            ) : (
+                              getTicketSourceRole(ticket) === 'ADMIN' &&
+                              !assigneeId && (
+                                <span className="inline-flex items-center rounded-full border border-[#FDBA8C]/70 bg-[#FFF4EC] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#C2410C]">
+                                  HOD ({ticket.createdBy?.name || 'Admin'})
+                                </span>
+                              )
                             )}
                             <div className="relative inline-flex items-center">
                               <select
@@ -734,7 +876,11 @@ export default function AllTicketsView({
                                 aria-label={`Assigned executive for ${ticket.ticketCode}`}
                                 className="appearance-none rounded-lg border border-[#E5E7EB] bg-white pl-3 pr-8 py-1.5 text-[13px] font-medium text-gray-800 hover:border-gray-300 focus:border-[#FB7336] focus:outline-none cursor-pointer min-w-[146px]"
                               >
-                                <option value="">Unassigned</option>
+                                <option value="">
+                                  {getTicketSourceRole(ticket) === 'ADMIN'
+                                    ? 'HOD Owned'
+                                    : 'Unassigned'}
+                                </option>
                                 {executiveTeam.map((exec) => (
                                   <option key={exec._id} value={exec._id}>
                                     {exec.name}

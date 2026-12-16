@@ -21,6 +21,7 @@ import {
   getTicketForwardLabel,
   getTicketResponseLabel,
   getTicketSolutionText,
+  getTicketSourceRole,
   isSolvedStatus,
 } from '../data/constants';
 
@@ -282,6 +283,20 @@ export default function TicketDetailDrawer({
                   className={`h-1.5 w-1.5 rounded-full shrink-0 ${headerStatusStyle.dot}`}
                 />
                 {displayHeaderStatus}
+              </span>
+              <span
+                title={
+                  getTicketSourceRole(ticket) === 'ADMIN'
+                    ? 'Logged by HOD / Admin'
+                    : 'Logged by Team Executive'
+                }
+                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                  getTicketSourceRole(ticket) === 'ADMIN'
+                    ? 'border-[#FDBA8C]/80 bg-[#FFF4EC] text-[#C2410C]'
+                    : 'border-[#E5E7EB] bg-slate-50 text-slate-700'
+                }`}
+              >
+                {getTicketSourceRole(ticket) === 'ADMIN' ? 'HOD' : 'Team'}
               </span>
               {effectiveRepeatCount > 1 && (
                 <span

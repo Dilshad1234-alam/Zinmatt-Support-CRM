@@ -8,7 +8,7 @@ import {
   Clock,
   RefreshCw,
   LogOut,
-  Network,
+  Users,
 } from 'lucide-react';
 import { getAvatarColors, getInitials } from '../data/constants';
 
@@ -38,18 +38,17 @@ const VIEW_META = {
     title: 'Reports',
   },
   team: {
-    breadcrumb: 'Team & HOD > Team',
-    title: 'Team Management & Work Monitor',
+    breadcrumb: 'Team & HOD',
+    title: 'Team & HOD',
   },
   'hod-hierarchy': {
-    breadcrumb: 'HOD Hierarchy',
-    title: 'HOD Hierarchy',
+    breadcrumb: 'Team & HOD',
+    title: 'Team & HOD',
   },
 };
 
 export default function Topbar({
   activeView,
-  activeSubSection = '',
   viewingMember = null,
   currentUser,
   teamMembers = [],
@@ -94,10 +93,16 @@ export default function Topbar({
           breadcrumb: `Team & HOD > ${viewingMember.name} — Today's Work`,
           title: `${viewingMember.name} — Today's Work`,
         }
-      : activeView === 'team' && activeSubSection === 'hod'
+      : (activeView === 'all-tickets' || activeView === 'ticket-database') &&
+        viewingMember
       ? {
-          breadcrumb: 'Team & HOD > Admin / HOD',
-          title: 'Admin / HOD Accounts',
+          breadcrumb: `Team & HOD > ${viewingMember.name} — All Student Doubts`,
+          title: `${viewingMember.name} — All Student Doubts`,
+        }
+      : activeView === 'team' || activeView === 'hod-hierarchy'
+      ? {
+          breadcrumb: 'Team & HOD',
+          title: 'Team & HOD',
         }
       : !isAdmin && activeView === 'my-tickets'
       ? { breadcrumb: "Today's Work", title: "Today's Work" }
@@ -155,7 +160,7 @@ export default function Topbar({
           {isAdmin && activeMembers.length > 0 && (
             <button
               type="button"
-              onClick={() => onNavigate('hod-hierarchy')}
+              onClick={() => onNavigate('team', 'team')}
               title={`${activeMembers.length} active team member${
                 activeMembers.length !== 1 ? 's' : ''
               }`}
@@ -341,13 +346,13 @@ export default function Topbar({
                   <button
                     type="button"
                     onClick={() => {
-                      onNavigate('hod-hierarchy');
+                      onNavigate('team', 'team');
                       setShowProfileMenu(false);
                     }}
                     className="w-full flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 cursor-pointer"
                   >
-                    <Network className="w-3.5 h-3.5 text-[#FB7336]" />
-                    <span>HOD Hierarchy</span>
+                    <Users className="w-3.5 h-3.5 text-[#FB7336]" />
+                    <span>Team &amp; HOD</span>
                   </button>
                 )}
                 <button
